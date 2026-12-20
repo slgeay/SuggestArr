@@ -520,7 +520,10 @@ export default {
     async decidePending(action, id, profile = null, seerTarget = null) {
       this.actionLoadingId = id;
       try {
-        await workflowRequestAction(action, { ids: [id], ...(profile ? { profile } : {}) }, seerTarget);
+        // Only the actions that deliver to Seer carry a target; reject submits
+        // nothing, so the field is never sent for it.
+        const target = ['approve', 'retry', 'request-again'].includes(action) ? seerTarget : null;
+        await workflowRequestAction(action, { ids: [id], ...(profile ? { profile } : {}) }, target);
         notifyRequestsChanged();
         this.confirmRejectId = null;
         await this.loadPendingRequests();

@@ -44,6 +44,7 @@
 <script>
 import PageHeader from '@/components/ui/PageHeader.vue';
 import { confirmDialog } from '@/utils/confirmDialog';
+import { resetSeerTargetsCache } from '@/utils/seerTargets.js';
 import unsavedChangesGuard from './mixins/unsavedChangesGuard';
 import MediaServerCard from './services/MediaServerCard.vue';
 import SeerCard from './services/SeerCard.vue';
@@ -213,6 +214,10 @@ export default {
           SECONDARY_SEER_LABEL: this.localConfig.SECONDARY_SEER_LABEL || '',
         });
         await this.$emit('save-section', { section: 'services', data: dataToSave });
+        // The save always carries the Seer keys (primary and secondary), so drop
+        // the cached target list: a newly configured secondary must be offered
+        // on the next request view without a page reload.
+        resetSeerTargetsCache();
         this.originalConfig = { ...this.localConfig };
       } catch (error) {
         console.error('Error saving service settings:', error);
