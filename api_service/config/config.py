@@ -174,6 +174,15 @@ def get_default_values():
         'SEER_USER_NAME': lambda: None,
         'SEER_USER_PSW': lambda: None,
         'SEER_SESSION_TOKEN': lambda: None,
+        # Optional secondary Seer instance for manual request routing. Never
+        # used for discovery, users or cleanup; without it nothing changes.
+        'SECONDARY_SEER_API_URL': lambda: '',
+        'SECONDARY_SEER_TOKEN': lambda: '',
+        'SECONDARY_SEER_USER_NAME': lambda: None,
+        'SECONDARY_SEER_USER_PSW': lambda: None,
+        'SECONDARY_SEER_SESSION_TOKEN': lambda: None,
+        'SEER_PRIMARY_LABEL': lambda: 'Primary',
+        'SECONDARY_SEER_LABEL': lambda: 'Secondary',
         'MAX_SIMILAR_MOVIE': lambda: '5',
         'MAX_SIMILAR_TV': lambda: '2',
         'CRON_TIMES': lambda: '0 0 * * *',
@@ -411,7 +420,7 @@ def save_env_vars(config_data):
     from api_service.utils.ssrf_guard import normalize_base_url
     config_data = dict(config_data)
     for key in ('PLEX_API_URL', 'JELLYFIN_API_URL', 'SEER_API_URL', 'JELLYFIN_EXTERNAL_URL', 'SEER_EXTERNAL_URL',
-                'RADARR_API_URL', 'SONARR_API_URL'):
+                'SECONDARY_SEER_API_URL', 'RADARR_API_URL', 'SONARR_API_URL'):
         if config_data.get(key):
             config_data[key] = normalize_base_url(config_data[key])
     logger.debug("Saving environment variables to config.yaml")
@@ -478,6 +487,9 @@ def get_config_sections():
                     'SECONDARY_SERVICE', 'SECONDARY_API_URL', 'SECONDARY_TOKEN', 'SECONDARY_LIBRARIES',
                     'SEER_API_URL', 'SEER_EXTERNAL_URL', 'SEER_TOKEN', 'SEER_USER_NAME', 'SEER_USER_PSW',
                     'SEER_SESSION_TOKEN', 'SEER_ANIME_PROFILE_CONFIG', 'SEER_REQUEST_DELAY',
+                    'SEER_PRIMARY_LABEL',
+                    'SECONDARY_SEER_API_URL', 'SECONDARY_SEER_TOKEN', 'SECONDARY_SEER_USER_NAME',
+                    'SECONDARY_SEER_USER_PSW', 'SECONDARY_SEER_SESSION_TOKEN', 'SECONDARY_SEER_LABEL',
                     'TRAKT_CLIENT_ID', 'TRAKT_CLIENT_SECRET', 'TRAKT_ACCESS_TOKEN',
                     'TRAKT_REFRESH_TOKEN', 'TRAKT_EXPIRES_AT', 'TRAKT_SYNC_SEEN_FEEDBACK',
                     'SIMKL_CLIENT_ID', 'RADARR_API_URL', 'RADARR_TOKEN', 'SONARR_API_URL', 'SONARR_TOKEN',

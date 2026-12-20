@@ -4,6 +4,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set
 
 from api_service.db.components.suggestion_ownership import ownership_clause, payload_user_expression
+from api_service.services.seer.seer_targets import (
+    SEER_TARGET_PAYLOAD_KEY, normalize_seer_target, payload_seer_target,
+)
 
 
 def _media_user_name_sql(ph):
@@ -345,6 +348,7 @@ class RequestQueueMixin:
                 except (TypeError, json.JSONDecodeError):
                     payload = {}
                 item['backend'] = payload.get('_backend') or 'seer'  # rows queued before the field existed are Seer's
+                item['seer_target'] = payload_seer_target(payload)
                 item['seer_identity_mode'] = payload.get('_seer_identity_mode', 'technical_user')
                 item['request_profile'] = {key: payload.get(key) for key in ('serverId', 'profileId', 'rootFolder')}
                 item['media_user_id'] = payload.get('_user_id')
@@ -402,7 +406,7 @@ class RequestQueueMixin:
             return backends
 
     def decide_suggestions(self, ids, owner_id, decided_by, approve, blacklist=False, profiles=None,
-                           include_unassigned=False, report=None, replace_rejected=False):
+                           include_unassigned=False, report=None, replace_rejected=False, seer_target=None):
         """
         Approve or reject suggestions that are awaiting approval.
 
@@ -429,6 +433,11 @@ class RequestQueueMixin:
                         rejected direct-delivery row of a job, so the replacement
                         cycle suggests one alternative (Seer rows are replaced from
                         Seer's own decision instead).
+            seer_target: Optional ``primary``/``secondary`` for an approval; it is
+                        merged into the stored payloads in the same transaction as
+                        the status change (same atomicity rule as profiles), so the
+                        worker delivers the row to that Seer instance.  Only Seer
+                        rows are written; None leaves every payload untouched.
 
         Returns:
             int: Number of rows whose status changed.
@@ -436,6 +445,7 @@ class RequestQueueMixin:
         if not ids:
             return 0
         fields_by_type = self._profile_fields_by_media_type(profiles) if approve else {}
+        target = normalize_seer_target(seer_target) if approve and seer_target is not None else None
         ph = '%s' if self.db_type in ('mysql', 'mariadb', 'postgres') else '?'
         marks = ','.join([ph] * len(ids))
         owner_clause, owner_params = ownership_clause(self.db_type, owner_id, include_unassigned)
@@ -452,6 +462,12 @@ class RequestQueueMixin:
                                                            select_params, fields_by_type)
                 if report is not None:
                     report['ignored_overrides'] = ignored
+            if target is not None:
+                # Same transaction as the status change below: a failed approval
+                # leaves no target behind, and the worker never sees a queued row
+                # whose target was written without its approval.
+                self._write_seer_target_to_payloads(cursor, ph, marks, owner_clause,
+                                                    select_params, target, 'awaiting_approval')
             cursor.execute(f"UPDATE pending_requests SET status={ph},decided_by={ph},decided_at=CURRENT_TIMESTAMP "
                            f"WHERE status='awaiting_approval' AND id IN ({marks}){owner_clause}", tuple(params))
             changed = cursor.rowcount
@@ -550,6 +566,47 @@ class RequestQueueMixin:
                            (json.dumps(data), row_id))
         return ignored
 
+    @staticmethod
+    def _write_seer_target_to_payloads(cursor, ph, marks, owner_clause, select_params, target, status):
+        """
+        Merge ``_seer_target`` into the payloads of Seer rows in ``status``.
+
+        Runs on the caller's cursor and does not commit; the caller commits it
+        together with the status change that re-queues the rows, keeping the
+        same atomicity rule as _write_profiles_to_payloads.  Rows delivered by
+        the arr backend are left untouched: the target only routes Seer
+        deliveries.
+
+        Args:
+            cursor:        Cursor of the open transaction.
+            ph:            Placeholder for the database type.
+            marks:         Placeholders for the id list.
+            owner_clause:  Owner restriction, possibly empty.
+            select_params: Ids followed by the owner, if any.
+            target:        Normalized ``primary``/``secondary``.
+            status:        Row status the write is restricted to.
+
+        Returns:
+            int: Number of payloads updated.
+        """
+        cursor.execute(f"SELECT id,payload FROM pending_requests "
+                       f"WHERE status={ph} AND id IN ({marks}){owner_clause}",
+                       tuple([status, *select_params]))
+        updated = 0
+        for row_id, payload in cursor.fetchall():
+            try:
+                data = json.loads(payload) if payload else {}
+            except (TypeError, ValueError):
+                continue
+            if (data.get('_backend') or 'seer') != 'seer':
+                continue
+            data[SEER_TARGET_PAYLOAD_KEY] = target
+            cursor.execute(f"UPDATE pending_requests SET payload={ph} "
+                           f"WHERE id={ph} AND status={ph}",
+                           (json.dumps(data), row_id, status))
+            updated += cursor.rowcount
+        return updated
+
     def get_media_user_name(self, media_user_id):
         """Return the display name of a media user, or None when only the id is known."""
         if media_user_id is None:
@@ -600,7 +657,13 @@ class RequestQueueMixin:
             conn.commit()
             return changed
 
-    def retry_suggestions(self, ids, owner_id, include_unassigned=False):
+    def retry_suggestions(self, ids, owner_id, include_unassigned=False, seer_target=None):
+        """Re-queue failed rows, optionally re-routing them to another Seer target.
+
+        :param seer_target: Optional ``primary``/``secondary`` merged into the
+            stored payloads in the same transaction as the re-queue (Seer rows
+            only); None leaves every payload untouched.
+        """
         if not ids:
             return 0
         ph = '%s' if self.db_type in ('mysql', 'mariadb', 'postgres') else '?'
@@ -609,13 +672,23 @@ class RequestQueueMixin:
         params = [*ids, *owner_params]
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            if seer_target is not None:
+                self._write_seer_target_to_payloads(cursor, ph, marks, owner_clause, params,
+                                                    normalize_seer_target(seer_target), 'failed')
             cursor.execute(f"UPDATE pending_requests SET status='queued',retry_count=0,next_attempt_at=NULL,"
                            f"last_attempt_at=NULL,last_error=NULL,unavailable_since=NULL "
                            f"WHERE status='failed' AND id IN ({marks}){owner_clause}", tuple(params))
             conn.commit()
             return cursor.rowcount
 
-    def request_rejected(self, ids, owner_id, remove_blacklist=False, include_unassigned=False):
+    def request_rejected(self, ids, owner_id, remove_blacklist=False, include_unassigned=False,
+                         seer_target=None):
+        """Re-queue rejected rows, optionally re-routing them to another Seer target.
+
+        :param seer_target: Optional ``primary``/``secondary`` merged into the
+            stored payloads in the same transaction as the re-queue (Seer rows
+            only); None leaves every payload untouched.
+        """
         if not ids:
             return 0
         ph = '%s' if self.db_type in ('mysql', 'mariadb', 'postgres') else '?'
@@ -655,6 +728,9 @@ class RequestQueueMixin:
                 for tmdb_id, media_type in eligible:
                     cursor.execute(f"DELETE FROM suggestion_blacklist WHERE tmdb_id={ph} AND media_type={ph}",
                                    (tmdb_id, media_type))
+            if seer_target is not None:
+                self._write_seer_target_to_payloads(cursor, ph, marks, owner_clause, params,
+                                                    normalize_seer_target(seer_target), 'rejected')
             cursor.execute(f"UPDATE pending_requests SET status='queued',retry_count=0,last_error=NULL,"
                            f"next_attempt_at=NULL,unavailable_since=NULL "
                            f"WHERE status='rejected' AND id IN ({marks}){owner_clause}",

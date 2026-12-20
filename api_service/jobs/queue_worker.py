@@ -17,6 +17,8 @@ from api_service.services.config_service import ConfigService
 from api_service.db.database_manager import DatabaseManager
 from api_service.services.arr.arr_request_client import ArrRequestClient
 from api_service.services.seer.seer_client import SeerClient, normalize_seer_url, parse_seer_timestamp
+from api_service.services.seer.seer_config import get_seer_target_config
+from api_service.services.seer.seer_targets import payload_seer_target
 from api_service.utils.asyncio_loop import close_event_loop
 from api_service.observability.metrics import INTEGRATION_ERRORS, QUEUE_RETRIES
 
@@ -59,16 +61,47 @@ def _next_attempt_at(retry_count: int) -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=_backoff_seconds(retry_count))
 
 
-def _destination(backend: str, media_type: str) -> str:
+def _destination(backend: str, media_type: str, target: str = 'primary') -> str:
     """Name the real instance a row is delivered to, so one down instance does not hold back the others.
 
     :param backend: 'seer' or 'arr' (the backend recorded when the row was enqueued).
     :param media_type: 'movie' or 'tv'.
-    :return: 'seer', 'radarr' or 'sonarr'.
+    :param target: For Seer rows, 'primary' or 'secondary' (the ``_seer_target`` payload marker).
+    :return: 'seer', 'seer-secondary', 'radarr' or 'sonarr'.
     """
     if backend == 'arr':
         return 'radarr' if media_type == 'movie' else 'sonarr'
-    return 'seer'
+    return 'seer' if target == 'primary' else 'seer-secondary'
+
+
+def _client_key(backend: str, destination: str) -> str:
+    """Key of the client cache / outage set a row is served by.
+
+    Radarr and Sonarr rows share one ArrRequestClient (keyed 'arr'), while each
+    Seer target gets its own client, so a secondary outage never parks primary
+    rows and the reverse.
+
+    :param backend: 'seer' or 'arr'.
+    :param destination: Output of :func:`_destination`.
+    :return: 'arr', 'seer' or 'seer-secondary'.
+    """
+    return 'arr' if backend == 'arr' else destination
+
+
+def _client_label(key: str) -> str:
+    """Human-readable name of a client key, for log and parking messages."""
+    return {'arr': 'arr', 'seer': 'seer', 'seer-secondary': 'secondary Seer'}[key]
+
+
+def _seer_instance_url(env, target: str) -> str:
+    """Normalized base URL of the Seer instance a target names, for expiry tracking.
+
+    :param env: Runtime configuration.
+    :param target: 'primary' or 'secondary'.
+    :return: Normalized instance URL; raises ValueError on an invalid URL.
+    """
+    key = 'SEER_API_URL' if target == 'primary' else 'SECONDARY_SEER_API_URL'
+    return normalize_seer_url(env.get(key, ''))
 
 
 def _as_naive_utc(value):
@@ -131,8 +164,9 @@ async def _run_worker() -> int:
 
     # Each row is delivered by the backend recorded when it was enqueued, never by the
     # current setting, so switching REQUEST_BACKEND cannot reroute queued requests.
+    # Seer rows additionally keep the target (_seer_target) recorded at enqueue time.
     clients = {}
-    down = set()  # backends that cannot be built, and destinations found unreachable, in this cycle
+    down = set()  # client keys that cannot be built, and destinations found unreachable, in this cycle
 
     def park_unavailable(item, backend, destination, reason, claimed=False):
         """Keep the row queued, or fail it once the outage has lasted BACKEND_OUTAGE_MAX_DAYS.
@@ -169,13 +203,15 @@ async def _run_worker() -> int:
             return
         INTEGRATION_ERRORS.labels(service=backend).inc()
 
-    async def client_for(backend, stack):
-        if backend not in clients:
+    async def client_for(key, stack):
+        if key not in clients:
             try:
-                if backend == 'arr':
+                if key == 'arr':
                     client = ArrRequestClient(env, env.get('FILTER_NUM_SEASONS') or 'all', False, False,
                                               env.get('REQUEST_FIRST_SEASON_ONLY', False))
-                else:
+                elif key == 'seer':
+                    # The primary construction is deliberately unchanged: an
+                    # incomplete primary config fails at init exactly as before.
                     client = SeerClient(
                         env.get('SEER_API_URL', ''),
                         env.get('SEER_TOKEN', ''),
@@ -187,16 +223,33 @@ async def _run_worker() -> int:
                         exclude_watched=False,  # pre-checks already done at enqueue time
                         request_first_season_only=env.get('REQUEST_FIRST_SEASON_ONLY', False),
                     )
+                else:  # 'seer-secondary': only exists when fully configured
+                    config = get_seer_target_config(env, 'secondary')
+                    if config is None:
+                        raise ValueError('Secondary Seer is not configured')
+                    client = SeerClient(
+                        config['api_url'],
+                        config['token'],
+                        seer_user_name=config.get('user_name'),
+                        seer_password=config.get('password'),
+                        session_token=config.get('session_token'),
+                        number_of_seasons=env.get('FILTER_NUM_SEASONS') or 'all',
+                        exclude_downloaded=False,
+                        exclude_watched=False,  # pre-checks already done at enqueue time
+                        request_first_season_only=env.get('REQUEST_FIRST_SEASON_ONLY', False),
+                    )
                 await stack.enter_async_context(client)
                 await client.init()
-                clients[backend] = client
+                clients[key] = client
             except Exception as exc:
-                logger.error("Queue worker: the %s backend is not usable: %s", backend, exc)
-                clients[backend] = None
-        return clients[backend]
+                logger.error("Queue worker: the %s backend is not usable: %s", _client_label(key), exc)
+                clients[key] = None
+        return clients[key]
 
     # Pause between Seer requests (#118): a burst makes Seer drop notifications. Applied before
-    # claiming the row, so nothing sits in 'submitting' while the worker waits.
+    # claiming the row, so nothing sits in 'submitting' while the worker waits. The pace is
+    # shared by both Seer targets: SEER_REQUEST_DELAY is one global setting, and sharing it
+    # can only space deliveries out more, never less.
     global _last_seer_send
     seer_delay = _seer_request_delay(env)
     # Bounded before int(): a tiny delay would make the quotient infinite.
@@ -254,18 +307,21 @@ async def _run_worker() -> int:
                 continue
 
             backend = payload.get('_backend') or 'seer'  # rows queued before the field existed are Seer's
-            destination = _destination(backend, media_type)
-            if destination in down or backend in down:
+            # The Seer target recorded when the row was enqueued (absent means primary).
+            target = payload_seer_target(payload) if backend == 'seer' else 'primary'
+            destination = _destination(backend, media_type, target)
+            key = _client_key(backend, destination)
+            if destination in down or key in down:
                 park_unavailable(item, backend, destination, f"{destination.capitalize()} is unavailable")
                 continue
             client = None
             try:
-                client = await client_for(backend, stack)
+                client = await client_for(key, stack)
             except Exception as exc:  # pragma: no cover - client_for already catches everything
-                logger.error("Queue worker: %s backend could not be prepared: %s", backend, exc)
+                logger.error("Queue worker: %s backend could not be prepared: %s", _client_label(key), exc)
             if client is None:
-                down.add(backend)
-                park_unavailable(item, backend, destination, f"The {backend} backend is not usable")
+                down.add(key)
+                park_unavailable(item, backend, destination, f"The {_client_label(key)} backend is not usable")
                 continue
 
             if backend == 'seer' and seer_delay:
@@ -328,9 +384,11 @@ async def _run_worker() -> int:
                         remote_id = success.get('id')
                         if type(remote_id) is not int or remote_id <= 0:
                             raise ValueError('Missing remote ID')
+                        # Record the instance the request was actually sent to,
+                        # so expiry verifies it against the right Seer.
                         db.track_seer_request(
                             row_id, remote_id, parse_seer_timestamp(success['createdAt']),
-                            normalize_seer_url(env.get('SEER_API_URL', '')),
+                            _seer_instance_url(env, target),
                         )
                     except Exception:
                         logger.warning('Delivery %s could not be tracked for expiry; excluded from expiry.', row_id)
