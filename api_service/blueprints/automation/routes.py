@@ -12,6 +12,7 @@ from api_service.utils.request_profiles import (
 )
 from api_service.utils import request_scope
 from api_service.services.tmdb.localization import display_language, localize_groups
+from api_service.services.llm.rationale_translation import translate_rationales
 from api_service.services.tmdb.logos import fill_logos
 from api_service.services.trakt.feedback_sync import schedule_seen_feedback_sync
 from api_service.jobs.request_expiry import execute_request_expiry
@@ -218,7 +219,8 @@ def _suggestion_scope(db):
 
 def _localize(db, *groups, logos=True):
     """
-    Show the listed titles in the reader's language (see services/tmdb/localization.py).
+    Show the listed titles and rationales in the reader's language
+    (see services/tmdb/localization.py and services/llm/rationale_translation.py).
 
     Args:
         db: Database manager.
@@ -234,6 +236,10 @@ def _localize(db, *groups, logos=True):
     integration = db.get_integration('tmdb') or {}
     api_key = integration.get('api_key') or env.get('TMDB_API_KEY')
     localize_groups(list(groups), language, db, api_key)
+    # The rationale travels with the request items of these groups; items
+    # without one are skipped, and any failure keeps the original text.
+    translate_rationales([item for items, _fields in groups for item in items],
+                         language, db)
     if logos:
         fill_logos(list(groups), language, db, api_key)
 

@@ -17,6 +17,7 @@ MYSQL_LONG_TEXT_COLUMNS = {
     'list_import_runs': ('config_json', 'last_error'),
     'media_availability': ('url',),
     'pending_requests': ('payload', 'last_error'),
+    'rationale_translations': ('translated',),
     'requests': ('rationale',),
     'simkl_account_links': ('activities_json', 'last_error'),
     'floppy_account_links': ('access_token', 'last_error'),
@@ -368,6 +369,15 @@ class SchemaManager:
                     overview TEXT,
                     fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (media_id, media_type, language)
+                )
+            """,
+            'rationale_translations': """
+                CREATE TABLE IF NOT EXISTS rationale_translations (
+                    rationale_hash TEXT NOT NULL,
+                    language TEXT NOT NULL,
+                    translated TEXT,
+                    fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (rationale_hash, language)
                 )
             """,
             'suggestion_feedback': """
@@ -1428,6 +1438,17 @@ class SchemaManager:
                         overview TEXT,
                         fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                         PRIMARY KEY (media_id, media_type, language)
+                    ) ENGINE=InnoDB
+                """
+            elif table_name == 'rationale_translations':
+                # The hash is a fixed 64-char sha256 hex; the pair must stay under InnoDB's key limit.
+                query = """
+                    CREATE TABLE IF NOT EXISTS rationale_translations (
+                        rationale_hash VARCHAR(64) NOT NULL,
+                        language VARCHAR(16) NOT NULL,
+                        translated TEXT,
+                        fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (rationale_hash, language)
                     ) ENGINE=InnoDB
                 """
             elif table_name == 'suggestion_feedback':

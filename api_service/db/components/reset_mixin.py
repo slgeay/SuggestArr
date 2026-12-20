@@ -60,6 +60,9 @@ KEEP_TABLES = frozenset({
     'webhook_deliveries',
     'metadata',
     'metadata_translations',
+    # Derived display data, like metadata_translations: a cache of translations
+    # shown per reader, not generated suggestions.
+    'rationale_translations',
     'media_availability',
     'simkl_watched_cache',
     'job_list_state',
