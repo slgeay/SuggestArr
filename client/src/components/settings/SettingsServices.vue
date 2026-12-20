@@ -28,6 +28,7 @@
           <TraktCard v-if="showSection('trakt')" />
           <SimklCard v-if="showSection('simkl')" />
           <FloppyCard v-if="!wizardMode && showSection('floppy')" />
+          <SecondaryMediaServerCard v-if="!wizardMode" />
         </div>
       </section>
     </div>
@@ -43,6 +44,7 @@
 <script>
 import PageHeader from '@/components/ui/PageHeader.vue';
 import { confirmDialog } from '@/utils/confirmDialog';
+import { resetSeerTargetsCache } from '@/utils/seerTargets.js';
 import unsavedChangesGuard from './mixins/unsavedChangesGuard';
 import MediaServerCard from './services/MediaServerCard.vue';
 import SeerCard from './services/SeerCard.vue';
@@ -54,6 +56,7 @@ import OmdbCard from './services/OmdbCard.vue';
 import TraktCard from './services/TraktCard.vue';
 import SimklCard from './services/SimklCard.vue';
 import FloppyCard from './services/FloppyCard.vue';
+import SecondaryMediaServerCard from './services/SecondaryMediaServerCard.vue';
 
 /**
  * Connections page: one card per service (./services), plus the shared draft,
@@ -62,7 +65,7 @@ import FloppyCard from './services/FloppyCard.vue';
 export default {
   name: 'SettingsServices',
   mixins: [unsavedChangesGuard],
-  components: { PageHeader, MediaServerCard, SeerCard, TmdbCard, ArrCard, RequestBackendChoice, MdblistCard, OmdbCard, TraktCard, SimklCard, FloppyCard },
+  components: { PageHeader, MediaServerCard, SeerCard, TmdbCard, ArrCard, RequestBackendChoice, MdblistCard, OmdbCard, TraktCard, SimklCard, FloppyCard, SecondaryMediaServerCard },
   provide() {
     return { services: this };
   },
@@ -197,9 +200,24 @@ export default {
           SEER_SESSION_TOKEN: this._secretValue('SEER_SESSION_TOKEN') || null,
           SEER_ANIME_PROFILE_CONFIG: this.localConfig.SEER_ANIME_PROFILE_CONFIG || {},
           SEER_REQUEST_DELAY: this.localConfig.SEER_REQUEST_DELAY ?? 2,
+          SEER_PRIMARY_LABEL: this.localConfig.SEER_PRIMARY_LABEL || '',
           SELECTED_USERS: this.localConfig.SELECTED_USERS || [],
+          SECONDARY_SERVICE: this.localConfig.SECONDARY_SERVICE || '',
+          SECONDARY_API_URL: this.localConfig.SECONDARY_API_URL || '',
+          SECONDARY_TOKEN: this._secretValue('SECONDARY_TOKEN') || '',
+          SECONDARY_LIBRARIES: this.localConfig.SECONDARY_LIBRARIES || [],
+          SECONDARY_SEER_API_URL: this.localConfig.SECONDARY_SEER_API_URL || '',
+          SECONDARY_SEER_TOKEN: this._secretValue('SECONDARY_SEER_TOKEN') || '',
+          SECONDARY_SEER_USER_NAME: this.localConfig.SECONDARY_SEER_USER_NAME || null,
+          SECONDARY_SEER_USER_PSW: this._secretValue('SECONDARY_SEER_USER_PSW') || null,
+          SECONDARY_SEER_SESSION_TOKEN: this._secretValue('SECONDARY_SEER_SESSION_TOKEN') || null,
+          SECONDARY_SEER_LABEL: this.localConfig.SECONDARY_SEER_LABEL || '',
         });
         await this.$emit('save-section', { section: 'services', data: dataToSave });
+        // The save always carries the Seer keys (primary and secondary), so drop
+        // the cached target list: a newly configured secondary must be offered
+        // on the next request view without a page reload.
+        resetSeerTargetsCache();
         this.originalConfig = { ...this.localConfig };
       } catch (error) {
         console.error('Error saving service settings:', error);
@@ -213,8 +231,12 @@ export default {
         TRAKT_CLIENT_ID: '', TRAKT_CLIENT_SECRET: '', TRAKT_SYNC_SEEN_FEEDBACK: false, SIMKL_CLIENT_ID: '', FLOPPY_URL: '',
         SEER_API_URL: '', SEER_EXTERNAL_URL: '', SEER_TOKEN: '', SEER_USER_NAME: null, SEER_USER_PSW: null,
         SEER_SESSION_TOKEN: null, SEER_ANIME_PROFILE_CONFIG: {}, SEER_REQUEST_DELAY: 2, SELECTED_USERS: [],
+        SEER_PRIMARY_LABEL: '',
+        SECONDARY_SERVICE: '', SECONDARY_API_URL: '', SECONDARY_TOKEN: '', SECONDARY_LIBRARIES: [],
+        SECONDARY_SEER_API_URL: '', SECONDARY_SEER_TOKEN: '', SECONDARY_SEER_USER_NAME: null,
+        SECONDARY_SEER_USER_PSW: null, SECONDARY_SEER_SESSION_TOKEN: null, SECONDARY_SEER_LABEL: '',
       };
-      if (await confirmDialog({ title: 'Reset service settings?', message: 'All connections are cleared and saved: TMDb, your media server, Seer, Trakt, Simkl, Floppy, OMDb, MDBList, Radarr and Sonarr.', confirmLabel: 'Reset', danger: true })) {
+      if (await confirmDialog({ title: 'Reset service settings?', message: 'All connections are cleared and saved: TMDb, your media servers, Seer, Trakt, Simkl, Floppy, OMDb, MDBList, Radarr and Sonarr.', confirmLabel: 'Reset', danger: true })) {
         this.localConfig = { ...this.localConfig, ...defaults };
         this.resetCount += 1; // each card forgets its connection state (serviceCard onReset)
         await this.saveSettings();

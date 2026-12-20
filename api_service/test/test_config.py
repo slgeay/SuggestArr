@@ -50,12 +50,23 @@ class TestConfig(unittest.TestCase):
         "PLEX_CLIENT_ID": "mock-uuid-1234",
         "PLEX_LIBRARIES": ["1", "2"],
         "PLEX_TOKEN": "7h349fh349fj3",
+        "SECONDARY_SERVICE": "jellyfin",
+        "SECONDARY_API_URL": "http://secondary:8096",
+        "SECONDARY_TOKEN": "secondary-token",
+        "SECONDARY_LIBRARIES": [{"id": "lib9", "name": "Movies"}],
         "SEARCH_SIZE": 20,
         "SEER_API_URL": "https://overseerr.totally.legit.url.tld",
         "SEER_SESSION_TOKEN": "s%3A1Db_7DWVJ7nU1R_KsGRQWFLxbisV2m4q.RTKKKBwhMWdMJ4VJNrAIngNFmztqnywP5TkctRYB%2B6M",
         "SEER_TOKEN": "",
         "SEER_USER_NAME": "someemail123@somedomain.com",
         "SEER_USER_PSW": "Y.M8d*HUkpds8PXCeMZM",
+        "SECONDARY_SEER_API_URL": "",
+        "SECONDARY_SEER_TOKEN": "",
+        "SECONDARY_SEER_USER_NAME": None,
+        "SECONDARY_SEER_USER_PSW": None,
+        "SECONDARY_SEER_SESSION_TOKEN": None,
+        "SEER_PRIMARY_LABEL": "Primary",
+        "SECONDARY_SEER_LABEL": "Secondary",
         "SELECTED_SERVICE": "plex",
         "TMDB_API_KEY": "123abc",
         "SELECTED_USERS": ["1", "2"],
@@ -929,6 +940,33 @@ class TestConfig(unittest.TestCase):
         # lines 278-280: unknown section → ValueError
         with self.assertRaises(ValueError):
             save_config_section('nonexistent_section', {})
+
+    # ------------------------------------------------------------------
+    # Optional secondary media server keys
+    # ------------------------------------------------------------------
+
+    def test_secondary_media_server_defaults(self):
+        defaults = get_default_values()
+        self.assertEqual(defaults['SECONDARY_SERVICE'](), '')
+        self.assertEqual(defaults['SECONDARY_API_URL'](), '')
+        self.assertEqual(defaults['SECONDARY_TOKEN'](), '')
+        self.assertEqual(defaults['SECONDARY_LIBRARIES'](), [])
+
+    def test_secondary_media_server_keys_are_in_services_section(self):
+        services = get_config_sections()['services']
+        for key in ('SECONDARY_SERVICE', 'SECONDARY_API_URL', 'SECONDARY_TOKEN', 'SECONDARY_LIBRARIES'):
+            self.assertIn(key, services)
+
+    def test_secondary_libraries_json_string_is_parsed(self):
+        from api_service.config.config import _parse_json_fields
+        parsed = _parse_json_fields({'SECONDARY_LIBRARIES': '[{"id": "lib9"}]'})
+        self.assertEqual(parsed['SECONDARY_LIBRARIES'], [{'id': 'lib9'}])
+
+    def test_secondary_token_is_treated_as_a_secret(self):
+        from api_service.services.config_secrets import SETTINGS_SECRET_KEYS
+        from api_service.blueprints.config.routes import _SECRET_KEYS
+        self.assertIn('SECONDARY_TOKEN', SETTINGS_SECRET_KEYS)
+        self.assertIn('SECONDARY_TOKEN', _SECRET_KEYS)
 
     # ------------------------------------------------------------------
     # is_setup_complete

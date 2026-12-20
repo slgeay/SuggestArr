@@ -10,7 +10,7 @@ from flask import Blueprint, g, jsonify, request
 
 from api_service.auth.limiter import limiter
 from api_service.auth.middleware import require_tab
-from api_service.config.config import ARR_INSTANCES, arr_default_profile, get_request_backend
+from api_service.config.config import ARR_INSTANCES, arr_default_profile, get_request_backend, load_env_vars
 from api_service.config.logger_manager import LoggerManager
 from api_service.db.components.suggestion_feedback_mixin import FEEDBACK_REASONS, FEEDBACK_VALUES
 from api_service.db.database_manager import DatabaseManager
@@ -18,6 +18,10 @@ from api_service.services.ai_search.ai_search_service import AiSearchService
 from api_service.services.arr.arr_client import ArrClient
 from api_service.services.config_service import ConfigService
 from api_service.services.llm.llm_service import MAX_GROUP_PEOPLE, get_llm_client
+from api_service.services.llm.rationale_translation import translate_rationales
+from api_service.services.tmdb.localization import display_language
+from api_service.services.seer.seer_config import get_seer_target_config
+from api_service.services.seer.seer_targets import normalize_seer_target
 
 MAX_QUERY_CHARS = 500
 MAX_RESULTS_LIMIT = 24
@@ -327,9 +331,21 @@ async def ai_search_query():
                 # History is a convenience; a failure to store it must not lose the results.
                 logger.warning("Could not save AI search history: %s", exc)
 
+        # Show the result rationales in the reader's language, like the listing routes do
+        # (services/llm/rationale_translation.py). Gated on rationales being present so
+        # searches without results never touch the database; any failure keeps the original.
+        results = result.get("results") or []
+        if any(isinstance(item.get("rationale"), str) and item["rationale"].strip() for item in results):
+            db = DatabaseManager()
+            try:
+                own_language = db.get_user_language(user_id) if user_id is not None else None
+            except Exception:
+                own_language = None
+            translate_rationales(results, display_language(own_language, load_env_vars()), db)
+
         return jsonify({
             "status": "success",
-            "results": result.get("results", []),
+            "results": results,
             "ai_reasoning": result.get("ai_reasoning", {}),
             "total": result.get("total", 0),
         }), 200
@@ -356,6 +372,10 @@ async def ai_search_request():
         search_query (str): The original natural-language query used for this search.
         metadata (dict): Full item metadata dict (title, poster_path, overview,
             release_date, rating, …) returned by the search endpoint.
+        seer_target (str): Optional 'primary' (default) or 'secondary' — the Seer
+            instance the request is sent to. Honored on the Seer path only; the
+            Radarr/Sonarr path ignores it. 'secondary' is rejected with 400 when
+            the secondary instance is not configured.
 
     Returns:
         JSON response with 'status' and 'message'.
@@ -377,10 +397,25 @@ async def ai_search_request():
             return jsonify({"status": "error", "message": "media_type must be 'movie' or 'tv'"}), 400
 
         config = ConfigService.get_runtime_config()
-        seer_url = (config.get("SEER_API_URL") or "").rstrip("/")
-        seer_token = config.get("SEER_TOKEN", "")
-        seer_session = config.get("SEER_SESSION_TOKEN", "")
         direct_arr = get_request_backend(config) == "arr"  # decided by the setting, never by leftover Seer credentials
+
+        # Optional routing to the secondary Seer instance, honored on the Seer
+        # path only (the arr path delivers to Radarr/Sonarr regardless).
+        target = normalize_seer_target(data.get("seer_target"))
+        if target == "secondary" and not direct_arr:
+            secondary = get_seer_target_config(config, "secondary")
+            if secondary is None:
+                return jsonify({
+                    "status": "error",
+                    "message": "Secondary Seer is not configured.",
+                }), 400
+            seer_url = secondary["api_url"].rstrip("/")
+            seer_token = secondary["token"]
+            seer_session = secondary["session_token"] or ""
+        else:
+            seer_url = (config.get("SEER_API_URL") or "").rstrip("/")
+            seer_token = config.get("SEER_TOKEN", "")
+            seer_session = config.get("SEER_SESSION_TOKEN", "")
 
         if not direct_arr and (not seer_url or not seer_token):
             return jsonify({

@@ -13,6 +13,12 @@
         <span class="text-xs text-ink-4">Optional. The address your browser uses, for links in SuggestArr, when the URL above is internal (e.g. a Docker name).</span>
       </div>
 
+      <div v-if="!wizardMode" class="mb-4 flex flex-col gap-1.5 last:mb-0 [&>label]:text-[0.8125rem] [&>label]:font-semibold [&>label]:text-ink-2">
+        <label for="seerPrimaryLabel">Label</label>
+        <input id="seerPrimaryLabel" v-model="localConfig.SEER_PRIMARY_LABEL" type="text" placeholder="Primary" class="ui-input" :disabled="isLoading" />
+        <span class="text-xs text-ink-4">Optional. The name shown when choosing which Seer receives a request.</span>
+      </div>
+
       <div class="mb-4 flex flex-col gap-1.5 last:mb-0 [&>label]:text-[0.8125rem] [&>label]:font-semibold [&>label]:text-ink-2">
         <label for="seerToken">API token</label>
         <div class="flex gap-2">
@@ -41,6 +47,75 @@
         <i aria-hidden="true" v-else class="fas fa-plug"></i>
         {{ seerTesting ? 'Testing…' : (wizardMode && seerConnected ? 'Connected' : 'Test connection') }}
       </button>
+
+      <!-- Optional secondary Seer: a second instance manual requests can be routed to -->
+      <div v-if="!wizardMode" class="mt-5 overflow-hidden rounded-ctl border border-edge bg-panel-2">
+        <button type="button" class="flex w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left text-inherit hover:bg-raised" :aria-expanded="String(secondaryExpanded)" @click="secondaryExpanded = !secondaryExpanded">
+          <span class="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] bg-raised text-[0.8125rem] text-ink-3"><i aria-hidden="true" class="fas fa-paper-plane"></i></span>
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-semibold text-ink">Secondary Seer (optional)</span>
+            <span class="block text-xs text-ink-4">{{ secondarySummary }}</span>
+          </span>
+          <i aria-hidden="true" class="fas fa-chevron-down text-xs text-ink-4 transition-transform" :class="{ 'rotate-180': secondaryExpanded }"></i>
+        </button>
+        <div v-show="secondaryExpanded" class="border-t border-edge bg-panel p-4">
+          <p class="m-0 mb-4 text-xs leading-normal text-ink-4">A second Jellyseerr/Overseerr instance. Once configured, approving a request offers a choice of which Seer receives it. Leave empty to keep a single Seer.</p>
+
+          <div class="mb-4 flex flex-col gap-1.5 last:mb-0 [&>label]:text-[0.8125rem] [&>label]:font-semibold [&>label]:text-ink-2">
+            <label for="secondarySeerLabel">Label</label>
+            <input id="secondarySeerLabel" v-model="localConfig.SECONDARY_SEER_LABEL" type="text" placeholder="Secondary" class="ui-input" :disabled="isLoading" />
+          </div>
+
+          <div class="mb-4 flex flex-col gap-1.5 last:mb-0 [&>label]:text-[0.8125rem] [&>label]:font-semibold [&>label]:text-ink-2">
+            <label for="secondarySeerApiUrl">API URL</label>
+            <input id="secondarySeerApiUrl" v-model="localConfig.SECONDARY_SEER_API_URL" type="url" placeholder="http://localhost:5055" class="ui-input" :disabled="isLoading" @input="onSecondaryConfigChange" />
+          </div>
+
+          <div class="mb-4 flex flex-col gap-1.5 last:mb-0 [&>label]:text-[0.8125rem] [&>label]:font-semibold [&>label]:text-ink-2">
+            <label for="secondarySeerToken">API token</label>
+            <div class="flex gap-2">
+              <input
+                id="secondarySeerToken"
+                v-model="localConfig.SECONDARY_SEER_TOKEN"
+                :type="showSecondaryToken ? 'text' : 'password'"
+                placeholder="Enter the secondary API token"
+                class="ui-input"
+                :disabled="isLoading"
+                @input="onSecondaryConfigChange"
+              />
+              <button @click="showSecondaryToken = !showSecondaryToken" type="button" :aria-label="showSecondaryToken ? 'Hide secondary Seer token' : 'Show secondary Seer token'" :aria-pressed="showSecondaryToken.toString()" class="ui-btn w-[42px] shrink-0 px-0" :disabled="isLoading">
+                <i aria-hidden="true" :class="showSecondaryToken ? 'fas fa-eye-slash' : 'fas fa-eye'"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="mb-4 flex flex-col gap-1.5 last:mb-0 [&>label]:text-[0.8125rem] [&>label]:font-semibold [&>label]:text-ink-2">
+            <label for="secondarySeerUserName">User name</label>
+            <input id="secondarySeerUserName" v-model="localConfig.SECONDARY_SEER_USER_NAME" type="text" placeholder="Optional. Requests are made as this local user" class="ui-input" :disabled="isLoading" />
+          </div>
+
+          <div class="mb-4 flex flex-col gap-1.5 last:mb-0 [&>label]:text-[0.8125rem] [&>label]:font-semibold [&>label]:text-ink-2">
+            <label for="secondarySeerUserPsw">User password</label>
+            <input id="secondarySeerUserPsw" v-model="localConfig.SECONDARY_SEER_USER_PSW" type="password" placeholder="Optional. Paired with the user name above" class="ui-input" :disabled="isLoading" autocomplete="new-password" />
+          </div>
+
+          <div class="mb-4 flex flex-col gap-1.5 last:mb-0 [&>label]:text-[0.8125rem] [&>label]:font-semibold [&>label]:text-ink-2">
+            <label for="secondarySeerSessionToken">Session token</label>
+            <input id="secondarySeerSessionToken" v-model="localConfig.SECONDARY_SEER_SESSION_TOKEN" type="password" placeholder="Optional. Renewed automatically on sign-in" class="ui-input" :disabled="isLoading" autocomplete="new-password" />
+          </div>
+
+          <button
+            @click="testSecondarySeer()"
+            class="ui-btn mt-2"
+            :disabled="isLoading || !localConfig.SECONDARY_SEER_API_URL || !localConfig.SECONDARY_SEER_TOKEN || secondaryTesting"
+          >
+            <i aria-hidden="true" v-if="secondaryTesting" class="fas fa-spinner fa-spin"></i>
+            <i aria-hidden="true" v-else-if="secondaryConnected" class="fas fa-check"></i>
+            <i aria-hidden="true" v-else class="fas fa-plug"></i>
+            {{ secondaryTesting ? 'Testing…' : (secondaryConnected ? 'Connected' : 'Test connection') }}
+          </button>
+        </div>
+      </div>
 
       <!-- Request settings -->
       <div v-if="seerConnected" class="mt-5 overflow-hidden rounded-ctl border border-edge bg-panel-2">
@@ -128,7 +203,7 @@
 
 <script>
 import ServiceCardHeader from '../ServiceCardHeader.vue';
-import { testSeerApi, authenticateUser, fetchRadarrServers, fetchSonarrServers } from '@/api/api';
+import { testSeerApi, testSecondarySeerApi, authenticateUser, fetchRadarrServers, fetchSonarrServers } from '@/api/api';
 import serviceCard from './serviceCard.js';
 
 /**
@@ -145,6 +220,11 @@ export default {
       seerAdvancedExpanded: false,
       seerTesting: false,
       seerConnected: false,
+      // Optional secondary Seer
+      secondaryExpanded: false,
+      secondaryTesting: false,
+      secondaryConnected: false,
+      showSecondaryToken: false,
       seerUsers: [],
       selectedSeerUser: null,
       seerUserPassword: '',
@@ -181,6 +261,11 @@ export default {
       return (this.localConfig.SEER_API_URL && this.localConfig.SEER_TOKEN)
         ? 'Not tested'
         : 'Not set';
+    },
+    secondarySummary() {
+      const label = this.localConfig.SECONDARY_SEER_LABEL || 'Secondary';
+      if (!this.localConfig.SECONDARY_SEER_API_URL) return 'Not configured';
+      return this.secondaryConnected ? `${label} · connected` : `${label} · ${this.localConfig.SECONDARY_SEER_API_URL}`;
     },
     seerUserOptions() {
       return this.seerUsers.map(user => ({
@@ -277,11 +362,17 @@ export default {
         }
       });
     }
+    // Silent connection check of a saved secondary Seer.
+    if (!this.wizardMode && this.localConfig.SECONDARY_SEER_API_URL && this.localConfig.SECONDARY_SEER_TOKEN) {
+      this.secondaryExpanded = true;
+      this.testSecondarySeer(true);
+    }
   },
   methods: {
     onReset() {
       this.seerConnected = false; this.seerAuthenticated = false; this.seerUsers = [];
       this.radarrServers = []; this.sonarrServers = [];
+      this.secondaryConnected = false;
     },
     async testSeerAndFetchUsers(silent = false) {
       let seerUrl = (this.localConfig.SEER_API_URL || '').trim();
@@ -333,6 +424,39 @@ export default {
       }
     },
     onSeerConfigChange() { this.seerConnected = false; this.seerUsers = []; this.seerAuthenticated = false; },
+    onSecondaryConfigChange() { this.secondaryConnected = false; },
+    // Tests the secondary Seer with the values currently in the form (saved or
+    // not); the silent mounted check uses the same saved values.
+    async testSecondarySeer(silent = false) {
+      const url = (this.localConfig.SECONDARY_SEER_API_URL || '').trim();
+      const token = (this.localConfig.SECONDARY_SEER_TOKEN || '').trim();
+      if (!url || !token) return;
+      try {
+        new URL(url.startsWith('http') ? url : `http://${url}`);
+      } catch {
+        if (!silent) this._notifyError('Invalid URL format.', { position: 'top-right', duration: 4000 });
+        return;
+      }
+      this.secondaryTesting = true;
+      this.secondaryConnected = false;
+      try {
+        const payload = { SECONDARY_SEER_API_URL: url, SECONDARY_SEER_TOKEN: token };
+        const sessionToken = (this.localConfig.SECONDARY_SEER_SESSION_TOKEN || '').trim();
+        if (sessionToken) payload.SECONDARY_SEER_SESSION_TOKEN = sessionToken;
+        const response = await testSecondarySeerApi(payload);
+        this.secondaryConnected = response.data?.status === 'success';
+        if (!silent && this.$toast) {
+          if (this.secondaryConnected) this.$toast.success(response.data?.message || 'Secondary Seer connection successful!', { position: 'top-right', duration: 3000 });
+          else this._notifyError(response.data?.message || 'Failed to connect. Verify URL and API Key.');
+        }
+      } catch (error) {
+        console.error('Secondary Seer connection test failed:', error);
+        this.secondaryConnected = false;
+        if (!silent) this._notifyError(error.response?.data?.message || 'Failed to connect. Verify URL and API Key.');
+      } finally {
+        this.secondaryTesting = false;
+      }
+    },
     onSeerUserChange(value) { this.selectedSeerUser = value; this.localConfig.SEER_USER_NAME = value; this.seerAuthenticated = false; },
     async authenticateSeerUser() {
       if (!this.selectedSeerUser || !this.seerUserPassword) return;

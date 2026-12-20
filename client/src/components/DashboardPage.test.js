@@ -17,7 +17,10 @@ test('the request badge recounts when switching pages', () => {
 
 test('every approval decision announces the change', () => {
   for (const file of [home, panel]) {
-    for (const post of file.match(/await axios\.post\(`\/api\/automation\/requests\/workflow\/\$\{action\}`[^\n]*\n[^\n]*/g)) {
+    // Workflow actions go through axios directly or the shared api.js helper.
+    const posts = file.match(/await (?:axios\.post\(`\/api\/automation\/requests\/workflow\/\$\{action\}`|workflowRequestAction\()[^\n]*\n[^\n]*/g) || [];
+    assert.ok(posts.length > 0, 'expected at least one workflow action post');
+    for (const post of posts) {
       assert.match(post, /notifyRequestsChanged\(\);/);
     }
   }

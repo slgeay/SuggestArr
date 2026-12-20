@@ -12,11 +12,14 @@ from api_service.utils.request_profiles import (
 )
 from api_service.utils import request_scope
 from api_service.services.tmdb.localization import display_language, localize_groups
+from api_service.services.llm.rationale_translation import translate_rationales
 from api_service.services.tmdb.logos import fill_logos
 from api_service.services.trakt.feedback_sync import schedule_seen_feedback_sync
 from api_service.jobs.request_expiry import execute_request_expiry
 from api_service.jobs.request_replacement import execute_request_replacements
 from api_service.jobs.season_followup import execute_season_followup
+from api_service.services.seer.seer_config import is_secondary_seer_configured
+from api_service.services.seer.seer_targets import parse_seer_target
 from api_service.utils.asyncio_loop import run_coroutine_sync
 
 logger = LoggerManager().get_logger("AutomationRoute")
@@ -104,6 +107,26 @@ def request_replacement_log():
         return jsonify({'status': 'error', 'message': 'Unable to fetch replacement log'}), 500
 
 
+@automation_bp.route('/results/reset', methods=['POST'])
+@require_role('admin')
+@limiter.limit('5 per minute')
+def reset_results():
+    """Clear generated suggestions and results while keeping the configuration.
+
+    Removes held suggestions, request history, job run history, season
+    follow-up state, rating prompt delivery state, suggestion feedback, AI
+    Search memory and stale submission locks. Jobs, services, users, API keys,
+    integrations, watch history, the suggestion blacklist and the cleanup log
+    are untouched.
+    """
+    try:
+        deleted = DatabaseManager().reset_suggestions_and_results()
+        return jsonify({'status': 'success', 'deleted': deleted}), 200
+    except Exception as e:
+        logger.error(f"Error resetting suggestions and results: {e}", exc_info=True)
+        return jsonify({'status': 'error', 'message': 'An internal error occurred'}), 500
+
+
 def _feedback_payload():
     data = request.get_json(silent=True) or {}
     feedback = data.get('feedback')
@@ -168,6 +191,27 @@ def _workflow_ids():
     return ids
 
 
+def _parse_seer_target():
+    """Read an optional ``seer_target`` from the request body.
+
+    The validation itself lives in the shared ``parse_seer_target`` helper so
+    every decide blueprint answers the same way; this wrapper only builds this
+    blueprint's error response.
+
+    Returns:
+        (target, error): ``target`` is the normalized ``primary``/``secondary``
+        when the field was sent, None when it was absent (stored payloads keep
+        their recorded target, and rows without one are primary's). ``error``
+        is a 400 response when the secondary was requested but is not
+        configured; otherwise None.
+    """
+    target, message = parse_seer_target(
+        request.get_json(silent=True) or {}, is_secondary_seer_configured(load_env_vars()))
+    if message:
+        return None, (jsonify({'status': 'error', 'message': message}), 400)
+    return target, None
+
+
 def _suggestion_scope(db):
     return request_scope.suggestion_scope(
         db, g.current_user, load_env_vars(), request.args.get('user_id', ''))
@@ -175,7 +219,8 @@ def _suggestion_scope(db):
 
 def _localize(db, *groups, logos=True):
     """
-    Show the listed titles in the reader's language (see services/tmdb/localization.py).
+    Show the listed titles and rationales in the reader's language
+    (see services/tmdb/localization.py and services/llm/rationale_translation.py).
 
     Args:
         db: Database manager.
@@ -191,6 +236,10 @@ def _localize(db, *groups, logos=True):
     integration = db.get_integration('tmdb') or {}
     api_key = integration.get('api_key') or env.get('TMDB_API_KEY')
     localize_groups(list(groups), language, db, api_key)
+    # The rationale travels with the request items of these groups; items
+    # without one are skipped, and any failure keeps the original text.
+    translate_rationales([item for items, _fields in groups for item in items],
+                         language, db)
     if logos:
         fill_logos(list(groups), language, db, api_key)
 
@@ -285,6 +334,10 @@ def _decide_workflow(approve, blacklist=False):
     if ids is None:
         return jsonify({'status': 'error', 'message': 'ids must contain 1 to 100 integers'}), 400
 
+    seer_target, target_error = _parse_seer_target()
+    if target_error:
+        return target_error
+
     db = DatabaseManager()
     scope = _suggestion_scope(db)
     profile = {}
@@ -303,14 +356,21 @@ def _decide_workflow(approve, blacklist=False):
 
     # The profile and the status change are committed together: the worker
     # never picks up a queued row without its profile, and a failed approval
-    # leaves no profile behind.
+    # leaves no profile behind. The optional Seer target follows the same rule.
+    # The kwarg is only passed when the client sent the field, so callers that
+    # never heard of seer_target keep the exact previous call and payloads.
+    # Only an approval delivers to Seer, so only it records the target: reject
+    # and blacklist validate the field above but write nothing, because
+    # nothing is submitted.
     report = {}
+    target_kwargs = {'seer_target': seer_target} if approve and seer_target is not None else {}
     changed = db.decide_suggestions(
         ids, scope.owner_id, int(g.current_user['id']), approve, blacklist, profiles=profile,
         include_unassigned=scope.include_unassigned, report=report,
         is_admin=g.current_user.get('role') == 'admin',
         # Blacklisting bans this title, not the job's slot: an alternative is still offered.
-        replace_rejected=not approve and load_env_vars().get('REPLACE_REJECTED_REQUESTS') is True)
+        replace_rejected=not approve and load_env_vars().get('REPLACE_REJECTED_REQUESTS') is True,
+        **target_kwargs)
     return jsonify({'status': 'success', 'updated': changed,
                     'ignored_overrides': report.get('ignored_overrides', 0)}), 200
 
@@ -339,9 +399,13 @@ def retry_workflow():
     ids = _workflow_ids()
     if ids is None:
         return jsonify({'status': 'error', 'message': 'ids must contain 1 to 100 integers'}), 400
+    seer_target, target_error = _parse_seer_target()
+    if target_error:
+        return target_error
     db = DatabaseManager()
     scope = _suggestion_scope(db)
-    changed = db.retry_suggestions(ids, scope.owner_id, scope.include_unassigned)
+    target_kwargs = {'seer_target': seer_target} if seer_target is not None else {}
+    changed = db.retry_suggestions(ids, scope.owner_id, scope.include_unassigned, **target_kwargs)
     return jsonify({'status': 'success', 'updated': changed}), 200
 
 
@@ -351,10 +415,15 @@ def request_workflow_again():
     ids = _workflow_ids()
     if ids is None:
         return jsonify({'status': 'error', 'message': 'ids must contain 1 to 100 integers'}), 400
+    seer_target, target_error = _parse_seer_target()
+    if target_error:
+        return target_error
     remove_blacklist = bool((request.get_json(silent=True) or {}).get('remove_blacklist'))
     db = DatabaseManager()
     scope = _suggestion_scope(db)
-    changed = db.request_rejected(ids, scope.owner_id, remove_blacklist, scope.include_unassigned)
+    target_kwargs = {'seer_target': seer_target} if seer_target is not None else {}
+    changed = db.request_rejected(ids, scope.owner_id, remove_blacklist, scope.include_unassigned,
+                                 **target_kwargs)
     return jsonify({'status': 'success', 'updated': changed}), 200
 
 

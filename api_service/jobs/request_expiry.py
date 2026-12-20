@@ -7,6 +7,7 @@ from api_service.config.logger_manager import LoggerManager
 from api_service.db.database_manager import DatabaseManager
 from api_service.services.config_service import ConfigService
 from api_service.services.seer.seer_client import SeerClient, normalize_seer_url, parse_seer_timestamp
+from api_service.services.seer.seer_config import get_seer_target_config
 from api_service.utils.asyncio_loop import run_coroutine_sync
 
 _run_lock = threading.Lock()
@@ -50,39 +51,49 @@ async def execute_request_expiry(*, dry_run=None):
             return {**result, 'status': 'not_configured', 'errors': 1}
         if not env.get('SEER_TOKEN'):
             return {**result, 'status': 'not_configured', 'errors': 1}
+        # Each tracked request is verified against the instance it was sent to:
+        # the primary, plus the secondary when it is configured.
+        instances = [(instance, env['SEER_TOKEN'])]
+        secondary = get_seer_target_config(env, 'secondary')
+        if secondary:
+            try:
+                instances.append((normalize_seer_url(secondary['api_url']), secondary['token']))
+            except (ValueError, AttributeError):
+                logger.warning('Secondary Seer URL is invalid; its tracked requests are not expired.')
         db = DatabaseManager()
         cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
-        items = db.get_expiring_seer_requests(cutoff, instance)
-        result['candidates'] = len(items)
-        async with SeerClient(instance, env['SEER_TOKEN']) as seer:
-            for item in items:
-                action, reason = 'error', 'Seer request could not be verified'
-                try:
-                    status, remote = await seer.request_expiry_action(item['seer_request_id'])
-                    if status == 404:
-                        action, reason = 'skipped', 'Request no longer exists in Seer'
-                    elif status != 200:
-                        reason = f'Seer lookup failed (HTTP {status})'
-                    elif not _matches_request(item, remote):
-                        action, reason = 'skipped', 'Remote request identity could not be verified'
-                    elif not seer._is_pending_request(remote):
-                        action, reason = 'skipped', 'Request is no longer pending approval'
-                    elif dry_run:
-                        action, reason = 'simulated', f'Would decline: pending for more than {days} days'
-                    else:
-                        # Persist intent before the remote mutation, including crash recovery.
-                        db.add_request_expiry_log(item, 'decline_requested', 'Automatic expiry decline requested', False)
-                        status, remote = await seer.request_expiry_action(item['seer_request_id'], decline=True)
-                        if status == 200 and _matches_request(item, remote) and remote.get('status') in (3, '3'):
-                            action, reason = 'declined', f'Automatically declined after {days} days'
-                        elif status in (404, 409):
-                            action, reason = 'skipped', 'Request removed or already decided during expiry'
+        for instance_url, token in instances:
+            items = db.get_expiring_seer_requests(cutoff, instance_url)
+            result['candidates'] += len(items)
+            async with SeerClient(instance_url, token) as seer:
+                for item in items:
+                    action, reason = 'error', 'Seer request could not be verified'
+                    try:
+                        status, remote = await seer.request_expiry_action(item['seer_request_id'])
+                        if status == 404:
+                            action, reason = 'skipped', 'Request no longer exists in Seer'
+                        elif status != 200:
+                            reason = f'Seer lookup failed (HTTP {status})'
+                        elif not _matches_request(item, remote):
+                            action, reason = 'skipped', 'Remote request identity could not be verified'
+                        elif not seer._is_pending_request(remote):
+                            action, reason = 'skipped', 'Request is no longer pending approval'
+                        elif dry_run:
+                            action, reason = 'simulated', f'Would decline: pending for more than {days} days'
                         else:
-                            reason = f'Seer decline failed or was not confirmed (HTTP {status})'
-                except Exception:
-                    logger.warning('Expiry failed for delivery %s', item['delivery_id'])
-                db.add_request_expiry_log(item, action, reason, dry_run)
-                result['errors' if action == 'error' else action] += 1
+                            # Persist intent before the remote mutation, including crash recovery.
+                            db.add_request_expiry_log(item, 'decline_requested', 'Automatic expiry decline requested', False)
+                            status, remote = await seer.request_expiry_action(item['seer_request_id'], decline=True)
+                            if status == 200 and _matches_request(item, remote) and remote.get('status') in (3, '3'):
+                                action, reason = 'declined', f'Automatically declined after {days} days'
+                            elif status in (404, 409):
+                                action, reason = 'skipped', 'Request removed or already decided during expiry'
+                            else:
+                                reason = f'Seer decline failed or was not confirmed (HTTP {status})'
+                    except Exception:
+                        logger.warning('Expiry failed for delivery %s', item['delivery_id'])
+                    db.add_request_expiry_log(item, action, reason, dry_run)
+                    result['errors' if action == 'error' else action] += 1
         logger.info('Request expiry finished: %s', result)
         return result
     finally:

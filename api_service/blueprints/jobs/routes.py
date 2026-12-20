@@ -27,6 +27,8 @@ from api_service.jobs.trakt_recommendations_automation import (
     execute_trakt_recommendations_job,
 )
 from api_service.utils.asyncio_loop import run_coroutine_sync
+from api_service.services.seer.seer_config import is_secondary_seer_configured
+from api_service.services.seer.seer_targets import parse_seer_target
 from api_service.utils.request_profiles import (
     validate_request_profiles,
     validate_request_profiles_with_arr,
@@ -456,6 +458,33 @@ def reject_suggestions():
     return _decide_suggestions(False)
 
 
+def _parse_seer_target(data):
+    """Read an optional ``seer_target`` from a suggestion-decision body.
+
+    The validation itself lives in the shared ``parse_seer_target`` helper (the
+    same one the automation workflow and the public API use), so the blueprints
+    cannot drift; this wrapper only builds this blueprint's error response.
+
+    Only the actions that deliver to Seer record the target: an approval and a
+    retry submit to Seer, so they pass it on, while reject and blacklist
+    validate the field but write nothing, because nothing is submitted.
+
+    Args:
+        data: The decoded JSON body of the request.
+
+    Returns:
+        (target, error): ``target`` is the normalized ``primary``/``secondary``
+        when the field was sent, None when it was absent (stored payloads keep
+        their recorded target, and rows without one are primary's). ``error``
+        is a 400 response when the secondary was requested but is not
+        configured; otherwise None.
+    """
+    target, message = parse_seer_target(data, is_secondary_seer_configured(load_env_vars()))
+    if message:
+        return None, (jsonify({'status': 'error', 'message': message}), 400)
+    return target, None
+
+
 @jobs_bp.route('/suggestions/retry', methods=['POST'])
 @limiter.limit("20 per minute")
 def retry_suggestions():
@@ -463,9 +492,16 @@ def retry_suggestions():
     ids = data.get('ids')
     if not isinstance(ids, list) or not ids or len(ids) > 100 or any(not isinstance(item, int) for item in ids):
         return jsonify({'status': 'error', 'message': 'ids must contain 1 to 100 integers'}), 400
+    seer_target, target_error = _parse_seer_target(data)
+    if target_error:
+        return target_error
     db = JobRepository().db
     scope = request_scope.suggestion_scope(db, g.current_user, load_env_vars())
-    changed = db.retry_suggestions(ids, scope.owner_id, scope.include_unassigned)
+    # A retry re-delivers to Seer, so the chosen target is recorded. The kwarg
+    # is only passed when the client sent the field, keeping the exact previous
+    # call for callers that never heard of seer_target.
+    target_kwargs = {'seer_target': seer_target} if seer_target is not None else {}
+    changed = db.retry_suggestions(ids, scope.owner_id, scope.include_unassigned, **target_kwargs)
     return jsonify({'status': 'success', 'updated': changed}), 200
 
 
@@ -489,11 +525,19 @@ def _decide_suggestions(approve, blacklist=False):
     ids = data.get('ids')
     if not isinstance(ids, list) or not ids or len(ids) > 100 or any(not isinstance(item, int) for item in ids):
         return jsonify({'status': 'error', 'message': 'ids must contain 1 to 100 integers'}), 400
+    seer_target, target_error = _parse_seer_target(data)
+    if target_error:
+        return target_error
     db = JobRepository().db
     scope = request_scope.suggestion_scope(db, g.current_user, load_env_vars())
+    # Only an approval delivers to Seer, so only it records the target; reject
+    # and blacklist validate the field but submit nothing. The kwarg is only
+    # passed when the client sent the field, so callers that never heard of
+    # seer_target keep the exact previous call and payloads.
+    target_kwargs = {'seer_target': seer_target} if approve and seer_target is not None else {}
     changed = db.decide_suggestions(ids, scope.owner_id, int(g.current_user['id']), approve, blacklist,
                                     include_unassigned=scope.include_unassigned,
-                                    is_admin=g.current_user.get('role') == 'admin')
+                                    is_admin=g.current_user.get('role') == 'admin', **target_kwargs)
     return jsonify({'status': 'success', 'updated': changed}), 200
 
 

@@ -1,8 +1,9 @@
-"""Cached TMDb titles and overviews per display language.
+"""Cached translations shown per display language.
 
-`metadata` holds one title per item, in TMDb's default language.  People who
+`metadata` holds one title per item, in TMDb's default language, and
+`requests`/`pending_requests` hold the LLM's English rationale.  People who
 read in another language get theirs from here; each (item, language) is
-fetched from TMDb once.
+translated once.
 """
 
 from typing import Dict, Iterable, Optional, Tuple
@@ -76,3 +77,56 @@ class TranslationMixin:
             cursor.execute(f"SELECT language FROM auth_users WHERE id={ph}", (user_id,))
             row = cursor.fetchone()
         return row[0] if row and row[0] else None
+
+    def get_rationale_translations(self, hashes: Iterable[str], language: str) -> Dict[str, str]:
+        """
+        Look up cached rationale translations.
+
+        Args:
+            hashes: sha256 hex digests of the original (English) rationale texts.
+            language: TMDb language code, e.g. 'de' or 'pt-BR'.
+
+        Returns:
+            dict: {rationale_hash: translated text} for the hashes that are cached.
+        """
+        hashes = list({str(value) for value in hashes})
+        if not hashes:
+            return {}
+        ph = self._translation_placeholder()
+        found = {}
+        # Chunked, so a long page cannot exceed a database's parameter limit.
+        for start in range(0, len(hashes), 200):
+            chunk = hashes[start:start + 200]
+            condition = ', '.join([ph] * len(chunk))
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"SELECT rationale_hash, translated FROM rationale_translations "
+                    f"WHERE language={ph} AND rationale_hash IN ({condition})",
+                    (language, *chunk),
+                )
+                for rationale_hash, translated in cursor.fetchall():
+                    if translated:
+                        found[str(rationale_hash)] = translated
+        return found
+
+    def save_rationale_translation(self, rationale_hash: str, language: str, translated: str) -> None:
+        """Store (or replace) one rationale translation."""
+        ph = self._translation_placeholder()
+        params = (str(rationale_hash), language, translated)
+        if self.db_type == 'postgres':
+            query = (f"INSERT INTO rationale_translations (rationale_hash, language, translated) "
+                     f"VALUES ({ph},{ph},{ph}) ON CONFLICT (rationale_hash, language) "
+                     f"DO UPDATE SET translated=EXCLUDED.translated, fetched_at=CURRENT_TIMESTAMP")
+        elif self.db_type in ('mysql', 'mariadb'):
+            query = (f"INSERT INTO rationale_translations (rationale_hash, language, translated) "
+                     f"VALUES ({ph},{ph},{ph}) ON DUPLICATE KEY UPDATE "
+                     f"translated=VALUES(translated), fetched_at=CURRENT_TIMESTAMP")
+        else:
+            query = (f"INSERT OR REPLACE INTO rationale_translations "
+                     f"(rationale_hash, language, translated, fetched_at) "
+                     f"VALUES ({ph},{ph},{ph},CURRENT_TIMESTAMP)")
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, params)
+            conn.commit()
