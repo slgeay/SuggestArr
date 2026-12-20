@@ -130,3 +130,13 @@ test('rows routed to the secondary Seer carry a badge with its label', () => {
   assert.match(source, /v-if="item\.seer_target === 'secondary'"[\s\S]*?\{\{ secondaryTargetLabel \}\}/);
   assert.match(source, /secondaryTargetLabel\(\) \{ return seerTargetLabel\(this\.seerTargets, 'secondary'\); \}/);
 });
+
+test('pending cards show the recorded source, falling back to the job name', () => {
+  // The backend resolves the source recorded in the payload; the job name is
+  // only a fallback for rows that recorded no source at all.
+  const requestsPage = readFileSync(new URL('./RequestsPage.vue', import.meta.url), 'utf8');
+  assert.match(source, /v-if="item\.source_title \|\| item\.name"[^>]*>From \{\{ item\.source_title \|\| item\.name \}\}/);
+  assert.match(source, /Suggested from \{\{ item\.source_title \|\| item\.name \}\}/);
+  assert.match(settings, /source_title: item\.source_title \|\| item\.name/);
+  assert.match(requestsPage, /source_title: item\.source_title \|\| item\.name/);
+});

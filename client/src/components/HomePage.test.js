@@ -77,3 +77,8 @@ test('the chosen target travels with the approval', () => {
 test('rows routed to the secondary Seer carry a badge with its label', () => {
   assert.match(source, /v-if="request\.seer_target === 'secondary'"[\s\S]*?\{\{ secondaryTargetLabel \}\}/);
 });
+
+test('pending cards prefer the recorded source title over the job name', () => {
+  const method = source.slice(source.indexOf('async loadPendingRequests('), source.indexOf('async loadApprovalState('));
+  assert.match(method, /source_title: item\.source_title \|\| item\.name/);
+});

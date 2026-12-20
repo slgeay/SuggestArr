@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set
 
 from api_service.db.components.suggestion_ownership import ownership_clause, payload_user_expression
+from api_service.services.request_sources import is_tmdb_metadata_source_id, resolve_request_source_label
 from api_service.services.seer.seer_targets import (
     SEER_TARGET_PAYLOAD_KEY, normalize_seer_target, payload_seer_target,
 )
@@ -352,6 +353,7 @@ class RequestQueueMixin:
                 item['seer_identity_mode'] = payload.get('_seer_identity_mode', 'technical_user')
                 item['request_profile'] = {key: payload.get(key) for key in ('serverId', 'profileId', 'rootFolder')}
                 item['media_user_id'] = payload.get('_user_id')
+                item['source_id'] = payload.get('_source_id')
                 item['rationale'] = payload.get('_rationale')
                 item['user_name'] = None
                 if item['media_user_id'] is not None:
@@ -365,7 +367,38 @@ class RequestQueueMixin:
                 )
                 if status == 'blacklisted':
                     item['status'] = 'blacklisted'
+            self._attach_suggestion_sources(cursor, items)
             return items, total
+
+    def _attach_suggestion_sources(self, cursor, items) -> None:
+        """Resolve the watched item each suggestion was derived from.
+
+        Source ids live inside the queued payload, so they cannot be joined in
+        the main query. TMDb ids are resolved through a single batched metadata
+        lookup per page; canonical tags resolve to their static label. Items
+        with no recorded source keep ``source_title`` None: the job name is not
+        the source and is never substituted here.
+
+        :param cursor: Open cursor reused from the caller's connection.
+        :param items: Suggestion dicts already carrying a ``source_id`` key.
+        """
+        ph = '%s' if self.db_type in ('mysql', 'mariadb', 'postgres') else '?'
+        tmdb_source_ids = sorted({
+            str(item['source_id']) for item in items
+            if is_tmdb_metadata_source_id(item.get('source_id'))
+        })
+        metadata = {}
+        if tmdb_source_ids:
+            cursor.execute(
+                f"SELECT media_id,title,poster_path FROM metadata "
+                f"WHERE media_id IN ({','.join([ph] * len(tmdb_source_ids))})",
+                tuple(tmdb_source_ids),
+            )
+            metadata = {str(row[0]): (row[1], row[2]) for row in cursor.fetchall()}
+        for item in items:
+            title, poster_path = metadata.get(str(item.get('source_id')), (None, None))
+            item['source_title'] = resolve_request_source_label(item.get('source_id'), title)
+            item['source_poster_path'] = poster_path
 
     @staticmethod
     def _profile_fields_by_media_type(profiles):

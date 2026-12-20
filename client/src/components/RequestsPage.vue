@@ -953,7 +953,7 @@ export default {
         user_id: item.media_user_id,
         poster_path: item.poster_path ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : null,
         requested_at: item.created_at,
-        source_title: item.name
+        source_title: item.source_title || item.name
       });
     },
 
