@@ -296,10 +296,11 @@ export default {
       const { action, ids, removeBlacklist } = this.confirmation;
       const decided = [...(this.confirmation.items || [])];
       const profile = action === 'approve' ? this.$refs.profileChoice?.payload() : null;
-      // Every action that accepts a target sends the chosen one; blacklisting
-      // bans a title, not a delivery, so it never carries one. With a single
+      // Only the actions that deliver to Seer carry the chosen target: approve,
+      // retry and request-again submit to Seer, so they record it. Reject and
+      // blacklist submit nothing, so they never send the field. With a single
       // Seer the body stays untouched, exactly as before.
-      const seerTarget = this.hasSecondaryTarget && action !== 'blacklist' ? this.confirmTarget : null;
+      const seerTarget = this.hasSecondaryTarget && ['approve', 'retry', 'request-again'].includes(action) ? this.confirmTarget : null;
       this.actionLoading = true;
       let sent = 0;
       let ignoredOverrides = 0;

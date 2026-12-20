@@ -22,6 +22,8 @@ from api_service.observability.metrics import render_metrics
 from api_service.utils.ssrf_guard import validate_url
 from api_service.services.notification_formats import WEBHOOK_FORMATS, notification_target_error
 from api_service.utils import request_scope
+from api_service.services.seer.seer_config import is_secondary_seer_configured
+from api_service.services.seer.seer_targets import parse_seer_target
 
 public_api_v1_bp = Blueprint('public_api_v1', __name__)
 logger = LoggerManager.get_logger('PublicApiV1')
@@ -414,12 +416,22 @@ def suggestion_actions():
     remove_blacklist = body.get('remove_blacklist', False)
     if type(remove_blacklist) is not bool or (remove_blacklist and action != 'request_again'):
         return jsonify({'error': {'code': 'validation_error', 'message': 'remove_blacklist is valid only with request_again.'}}), 400
+    # Optional Seer target, validated with the same shared helper as the other
+    # decide blueprints. Only the actions that deliver to Seer (approve, retry,
+    # request_again) record it; reject and blacklist validate the field but
+    # write nothing, because nothing is submitted. The kwarg is only passed
+    # when the client sent the field, so older callers keep the exact previous
+    # call and payloads.
+    seer_target, target_message = parse_seer_target(body, is_secondary_seer_configured(load_env_vars()))
+    if target_message:
+        return jsonify({'error': {'code': 'validation_error', 'message': target_message}}), 400
+    target_kwargs = {'seer_target': seer_target} if seer_target is not None else {}
     db = DatabaseManager()
     scope = _suggestion_scope(db)
     owner_id, unassigned = scope.owner_id, scope.include_unassigned
     if action == 'approve':
         changed = db.decide_suggestions(ids, owner_id, int(g.current_user['id']), True,
-                                        include_unassigned=unassigned)
+                                        include_unassigned=unassigned, **target_kwargs)
     elif action == 'reject':
         changed = db.decide_suggestions(ids, owner_id, int(g.current_user['id']), False,
                                         include_unassigned=unassigned)
@@ -427,9 +439,9 @@ def suggestion_actions():
         changed = db.decide_suggestions(ids, owner_id, int(g.current_user['id']), False, True,
                                         include_unassigned=unassigned)
     elif action == 'retry':
-        changed = db.retry_suggestions(ids, owner_id, unassigned)
+        changed = db.retry_suggestions(ids, owner_id, unassigned, **target_kwargs)
     else:
-        changed = db.request_rejected(ids, owner_id, remove_blacklist, unassigned)
+        changed = db.request_rejected(ids, owner_id, remove_blacklist, unassigned, **target_kwargs)
     return jsonify({'data': {'action': action, 'updated': changed}}), 200
 
 

@@ -7,8 +7,10 @@ import pytest
 from flask import Flask, g
 
 from api_service.auth.limiter import limiter
+from api_service.api.v1 import blueprint as public_api_v1
 from api_service.blueprints.ai_search import routes as ai_search_routes
 from api_service.blueprints.automation import routes as automation_routes
+from api_service.blueprints.jobs import routes as jobs_routes
 from api_service.blueprints.seer import routes as seer_routes
 
 ADMIN = {'id': 1, 'username': 'admin', 'role': 'admin'}
@@ -189,6 +191,134 @@ def test_an_unknown_target_value_normalizes_to_primary(monkeypatch):
                            json={'ids': [1], 'seer_target': 'garbage'})
     assert response.status_code == 200
     assert db.decide_suggestions.call_args.kwargs['seer_target'] == 'primary'
+
+
+# --- legacy jobs decide endpoints --------------------------------------------------
+
+def _jobs_client(monkeypatch, env):
+    db = MagicMock()
+    db.decide_suggestions.return_value = 1
+    db.retry_suggestions.return_value = 1
+    repository = MagicMock()
+    repository.db = db
+    monkeypatch.setattr(jobs_routes, 'JobRepository', MagicMock(return_value=repository))
+    monkeypatch.setattr(jobs_routes, 'load_env_vars', lambda: env)
+    return _app(jobs_routes.jobs_bp, '/api/jobs'), db
+
+
+def test_jobs_approve_with_an_unconfigured_secondary_is_400(monkeypatch):
+    client, db = _jobs_client(monkeypatch, PRIMARY_ONLY_ENV)
+    response = client.post('/api/jobs/suggestions/approve',
+                           json={'ids': [1], 'seer_target': 'secondary'})
+    assert response.status_code == 400
+    assert response.get_json() == {'status': 'error', 'message': 'Secondary Seer is not configured.'}
+    db.decide_suggestions.assert_not_called()
+
+
+def test_jobs_reject_blacklist_and_retry_also_validate_the_target(monkeypatch):
+    client, db = _jobs_client(monkeypatch, PRIMARY_ONLY_ENV)
+    for path in ('reject', 'blacklist', 'retry'):
+        response = client.post(f'/api/jobs/suggestions/{path}',
+                               json={'ids': [1], 'seer_target': 'secondary'})
+        assert response.status_code == 400, path
+        assert response.get_json()['message'] == 'Secondary Seer is not configured.'
+    db.decide_suggestions.assert_not_called()
+    db.retry_suggestions.assert_not_called()
+
+
+def test_jobs_approve_passes_the_normalized_target_to_the_queue(monkeypatch):
+    client, db = _jobs_client(monkeypatch, FULL_ENV)
+    response = client.post('/api/jobs/suggestions/approve',
+                           json={'ids': [1], 'seer_target': ' Secondary '})
+    assert response.status_code == 200
+    assert db.decide_suggestions.call_args.kwargs['seer_target'] == 'secondary'
+
+
+def test_jobs_approve_without_the_field_keeps_the_exact_previous_call(monkeypatch):
+    client, db = _jobs_client(monkeypatch, FULL_ENV)
+    response = client.post('/api/jobs/suggestions/approve', json={'ids': [1]})
+    assert response.status_code == 200
+    args, kwargs = db.decide_suggestions.call_args
+    assert 'seer_target' not in kwargs
+    assert args[:5] == ([1], None, 1, True, False)
+
+
+def test_jobs_retry_passes_the_target_only_when_sent(monkeypatch):
+    client, db = _jobs_client(monkeypatch, FULL_ENV)
+    assert client.post('/api/jobs/suggestions/retry',
+                       json={'ids': [1], 'seer_target': 'secondary'}).status_code == 200
+    assert db.retry_suggestions.call_args.kwargs['seer_target'] == 'secondary'
+    assert client.post('/api/jobs/suggestions/retry', json={'ids': [1]}).status_code == 200
+    assert 'seer_target' not in db.retry_suggestions.call_args.kwargs
+
+
+def test_jobs_reject_and_blacklist_validate_but_never_write_the_marker(monkeypatch):
+    client, db = _jobs_client(monkeypatch, FULL_ENV)
+    for path, blacklist in (('reject', False), ('blacklist', True)):
+        response = client.post(f'/api/jobs/suggestions/{path}',
+                               json={'ids': [1], 'seer_target': 'secondary'})
+        assert response.status_code == 200, path
+        args, kwargs = db.decide_suggestions.call_args
+        assert 'seer_target' not in kwargs, path
+        assert args[:5] == ([1], None, 1, False, blacklist)
+
+
+# --- public API v1 suggestion actions ------------------------------------------------
+
+def _public_api_client(monkeypatch, env):
+    db = MagicMock()
+    db.decide_suggestions.return_value = 1
+    db.retry_suggestions.return_value = 1
+    db.request_rejected.return_value = 1
+    monkeypatch.setattr(public_api_v1, 'DatabaseManager', MagicMock(return_value=db))
+    monkeypatch.setattr(public_api_v1, 'load_env_vars', lambda: env)
+    return _app(public_api_v1.public_api_v1_bp, '/api/v1'), db
+
+
+def test_public_api_rejects_an_unconfigured_secondary_for_every_action(monkeypatch):
+    client, db = _public_api_client(monkeypatch, PRIMARY_ONLY_ENV)
+    for action in ('approve', 'reject', 'blacklist', 'retry', 'request_again'):
+        response = client.post('/api/v1/suggestions/actions',
+                               json={'action': action, 'ids': [1], 'seer_target': 'secondary'})
+        assert response.status_code == 400, action
+        assert response.get_json() == {'error': {'code': 'validation_error',
+                                                 'message': 'Secondary Seer is not configured.'}}
+    db.decide_suggestions.assert_not_called()
+    db.retry_suggestions.assert_not_called()
+    db.request_rejected.assert_not_called()
+
+
+def test_public_api_delivering_actions_forward_the_target(monkeypatch):
+    client, db = _public_api_client(monkeypatch, FULL_ENV)
+    assert client.post('/api/v1/suggestions/actions',
+                       json={'action': 'approve', 'ids': [1], 'seer_target': 'secondary'}).status_code == 200
+    assert db.decide_suggestions.call_args.kwargs['seer_target'] == 'secondary'
+    assert client.post('/api/v1/suggestions/actions',
+                       json={'action': 'retry', 'ids': [1], 'seer_target': 'secondary'}).status_code == 200
+    assert db.retry_suggestions.call_args.kwargs['seer_target'] == 'secondary'
+    assert client.post('/api/v1/suggestions/actions',
+                       json={'action': 'request_again', 'ids': [1], 'seer_target': 'primary'}).status_code == 200
+    assert db.request_rejected.call_args.kwargs['seer_target'] == 'primary'
+
+
+def test_public_api_without_the_field_keeps_the_exact_previous_call(monkeypatch):
+    client, db = _public_api_client(monkeypatch, FULL_ENV)
+    for action in ('approve', 'reject', 'blacklist', 'retry', 'request_again'):
+        response = client.post('/api/v1/suggestions/actions', json={'action': action, 'ids': [1]})
+        assert response.status_code == 200, action
+    for call in (db.decide_suggestions.call_args_list[0], db.decide_suggestions.call_args_list[1],
+                 db.decide_suggestions.call_args_list[2], db.retry_suggestions.call_args,
+                 db.request_rejected.call_args):
+        assert 'seer_target' not in call.kwargs
+
+
+def test_public_api_reject_and_blacklist_validate_but_never_write_the_marker(monkeypatch):
+    client, db = _public_api_client(monkeypatch, FULL_ENV)
+    for action in ('reject', 'blacklist'):
+        response = client.post('/api/v1/suggestions/actions',
+                               json={'action': action, 'ids': [1], 'seer_target': 'secondary'})
+        assert response.status_code == 200, action
+        assert 'seer_target' not in db.decide_suggestions.call_args.kwargs, action
 
 
 # --- AI Search /request ---------------------------------------------------------------

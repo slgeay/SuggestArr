@@ -105,9 +105,9 @@ test('both pending UIs read the targets from the shared cached module', () => {
   }
 });
 
-test('deciding sends the chosen target for every action but blacklist', () => {
+test('deciding sends the chosen target only for the actions that deliver to Seer', () => {
   const method = source.slice(source.indexOf('async decide('), source.indexOf('async runJob('));
-  assert.match(method, /const seerTarget = this\.hasSecondaryTarget && action !== 'blacklist' \? this\.confirmTarget : null;/);
+  assert.match(method, /const seerTarget = this\.hasSecondaryTarget && \['approve', 'retry', 'request-again'\]\.includes\(action\) \? this\.confirmTarget : null;/);
   assert.ok(method.includes('await workflowRequestAction(action, { ids: chunk, remove_blacklist: removeBlacklist, ...(profile ? { profile } : {}) }, seerTarget)'));
 });
 

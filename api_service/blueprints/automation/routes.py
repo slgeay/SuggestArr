@@ -18,7 +18,7 @@ from api_service.jobs.request_expiry import execute_request_expiry
 from api_service.jobs.request_replacement import execute_request_replacements
 from api_service.jobs.season_followup import execute_season_followup
 from api_service.services.seer.seer_config import is_secondary_seer_configured
-from api_service.services.seer.seer_targets import normalize_seer_target
+from api_service.services.seer.seer_targets import parse_seer_target
 from api_service.utils.asyncio_loop import run_coroutine_sync
 
 logger = LoggerManager().get_logger("AutomationRoute")
@@ -193,6 +193,10 @@ def _workflow_ids():
 def _parse_seer_target():
     """Read an optional ``seer_target`` from the request body.
 
+    The validation itself lives in the shared ``parse_seer_target`` helper so
+    every decide blueprint answers the same way; this wrapper only builds this
+    blueprint's error response.
+
     Returns:
         (target, error): ``target`` is the normalized ``primary``/``secondary``
         when the field was sent, None when it was absent (stored payloads keep
@@ -200,12 +204,10 @@ def _parse_seer_target():
         is a 400 response when the secondary was requested but is not
         configured; otherwise None.
     """
-    data = request.get_json(silent=True) or {}
-    if data.get('seer_target') is None:
-        return None, None
-    target = normalize_seer_target(data.get('seer_target'))
-    if target == 'secondary' and not is_secondary_seer_configured(load_env_vars()):
-        return None, (jsonify({'status': 'error', 'message': 'Secondary Seer is not configured.'}), 400)
+    target, message = parse_seer_target(
+        request.get_json(silent=True) or {}, is_secondary_seer_configured(load_env_vars()))
+    if message:
+        return None, (jsonify({'status': 'error', 'message': message}), 400)
     return target, None
 
 
@@ -350,6 +352,9 @@ def _decide_workflow(approve, blacklist=False):
     # leaves no profile behind. The optional Seer target follows the same rule.
     # The kwarg is only passed when the client sent the field, so callers that
     # never heard of seer_target keep the exact previous call and payloads.
+    # Only an approval delivers to Seer, so only it records the target: reject
+    # and blacklist validate the field above but write nothing, because
+    # nothing is submitted.
     report = {}
     target_kwargs = {'seer_target': seer_target} if approve and seer_target is not None else {}
     changed = db.decide_suggestions(
