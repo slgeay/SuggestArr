@@ -163,6 +163,17 @@ def test_an_llm_error_keeps_the_original(monkeypatch):
     assert store.get_rationale_translations([rt.rationale_hash(ORIGINAL)], 'fr') == {}
 
 
+def test_a_list_shaped_llm_answer_is_translated(monkeypatch):
+    """Mistral returns content as a list of chunks; the translation is still read."""
+    store, calls = Store(), []
+    _patch_llm(monkeypatch, _fake_llm(lambda kwargs: [{'type': 'text', 'text': TRANSLATED}], calls))
+
+    items = _items()
+    rt.translate_rationales(items, 'fr', store, run=run)
+
+    assert items[0]['rationale'] == TRANSLATED
+
+
 def test_an_empty_llm_answer_keeps_the_original(monkeypatch):
     store, calls = Store(), []
     _patch_llm(monkeypatch, _fake_llm(lambda kwargs: "   ", calls))
@@ -208,6 +219,44 @@ def test_a_broken_cache_keeps_the_original():
     items = _items()
     rt.translate_rationales(items, 'fr', db, run=run)
     assert items[0]['rationale'] == ORIGINAL
+
+
+# --- failure logging ----------------------------------------------------------
+
+def test_a_repeated_llm_failure_warns_once_then_logs_at_debug(monkeypatch):
+    """A failure is retried on every request, so each distinct one must be
+    visible in the default INFO logs once, without spamming them afterwards."""
+    store, calls = Store(), []
+    _patch_llm(monkeypatch, _fake_llm(lambda kwargs: None, calls))
+    logger = MagicMock()
+    monkeypatch.setattr(rt, 'logger', logger)
+    rt._warned_failures.clear()
+
+    for _ in range(2):
+        rt.translate_rationales(_items(), 'fr', store, run=run)
+
+    assert logger.warning.call_count == 1
+    assert "Rationale translation to '%s' failed" in logger.warning.call_args.args[0]
+    assert logger.warning.call_args.args[1] == 'fr'
+    assert logger.debug.call_count == 1
+
+    # A different language is a distinct failure and warns again.
+    rt.translate_rationales(_items(), 'de', store, run=run)
+    assert logger.warning.call_count == 2
+
+
+def test_an_unconfigured_llm_warns_at_warning_level(monkeypatch):
+    store = Store()
+    monkeypatch.setattr(rt, 'llm_runtime_config', lambda: {})
+    monkeypatch.setattr(rt, 'get_llm_client', lambda **kwargs: None)
+    logger = MagicMock()
+    monkeypatch.setattr(rt, 'logger', logger)
+    rt._warned_failures.clear()
+
+    rt.translate_rationales(_items(), 'fr', store, run=run)
+
+    assert logger.warning.call_count == 1
+    assert 'LLM not configured' in logger.warning.call_args.args[0]
 
 
 # --- the prompt -------------------------------------------------------------------

@@ -417,6 +417,28 @@ def _is_response_format_rejection(exc: Exception) -> bool:
 # Low-level helpers (pure / sync)
 # ---------------------------------------------------------------------------
 
+def message_text(content: Any) -> str:
+    """Normalize an LLM message content to plain text.
+
+    Providers differ in shape: OpenAI answers a string, Mistral answers a
+    list of content chunks (``{'type': 'text', 'text': ...}`` dicts, or
+    objects with a ``text`` attribute). Anything without text becomes ''.
+
+    :param content: The raw ``message.content`` of a chat completion choice.
+    :return: The text of the answer, possibly empty.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for chunk in content:
+            text = chunk.get('text') if isinstance(chunk, dict) else getattr(chunk, 'text', None)
+            if isinstance(text, str):
+                parts.append(text)
+        return ''.join(parts)
+    return ''
+
+
 def _strip_markdown_fences(text: str) -> str:
     """Remove markdown code fences that some models add despite instructions.
 
@@ -901,7 +923,7 @@ async def _call_with_validation(
 
         # A refusal or an empty answer has no text: treat it as an invalid answer, which is retried and then reported.
         choices = getattr(response, "choices", None) or []
-        raw = ((choices[0].message.content if choices else None) or "").strip()
+        raw = message_text(choices[0].message.content if choices else None).strip()
         content = _extract_json_object(
             _repair_title_qualifiers(_strip_markdown_fences(raw))
         )

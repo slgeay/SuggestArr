@@ -19,11 +19,25 @@ import hashlib
 from typing import Dict, Iterable, Optional
 
 from api_service.config.logger_manager import LoggerManager
-from api_service.services.llm.llm_service import get_llm_client, llm_runtime_config
+from api_service.services.llm.llm_service import get_llm_client, llm_runtime_config, message_text
 from api_service.services.tmdb.localization import needs_translation
 from api_service.utils.asyncio_loop import run_coroutine_sync
 
 logger = LoggerManager.get_logger("RationaleTranslation")
+
+# A failure is retried on every request that shows the text, so each distinct
+# failure is logged at WARNING once per process and at DEBUG afterwards:
+# visible in the default INFO logs without spamming them on every list view.
+_warned_failures: set = set()
+
+
+def _log_failure(key: str, message: str, *args) -> None:
+    """Log a translation failure at WARNING the first time, at DEBUG after that."""
+    if key in _warned_failures:
+        logger.debug(message, *args)
+        return
+    _warned_failures.add(key)
+    logger.warning(message, *args)
 
 # For all missing translations of one list request together, not per call
 # (mirrors localization.LOOKUP_BUDGET_SECONDS).
@@ -92,10 +106,13 @@ async def _translate_one(client, model: str, semaphore: asyncio.Semaphore,
                 messages=_prompt(text, language),
             )
         except Exception as exc:
-            logger.debug("Rationale translation failed (%s): %s", type(exc).__name__, exc)
+            _log_failure(f"call:{language}:{type(exc).__name__}",
+                         "Rationale translation to '%s' failed (%s): %s. "
+                         "The original text is kept and retried on the next request.",
+                         language, type(exc).__name__, exc)
             return None
     choices = getattr(response, 'choices', None) or []
-    translated = ((choices[0].message.content if choices else None) or "").strip()
+    translated = message_text(choices[0].message.content if choices else None).strip()
     return translated or None
 
 
@@ -122,7 +139,9 @@ async def fetch_rationale_translations(texts: Iterable[str], language: str,
     config = llm_runtime_config()
     client = get_llm_client(config=config, timeout=PER_CALL_TIMEOUT_SECONDS)
     if not client:
-        logger.debug("LLM not configured; rationales stay in their original language.")
+        _log_failure(f"no-client:{language}",
+                     "LLM not configured; rationales stay in their original language "
+                     "(reader language '%s').", language)
         return {}
     model = config.get("LLM_MODEL", "gpt-4o-mini")
     semaphore = asyncio.Semaphore(_MAX_PARALLEL)
@@ -134,8 +153,9 @@ async def fetch_rationale_translations(texts: Iterable[str], language: str,
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-            logger.debug("Rationale translation budget of %ss used up; %d of %d left for later",
-                         budget, len(pending), len(tasks))
+            _log_failure(f"budget:{language}",
+                         "Rationale translation budget of %ss used up for '%s'; %d of %d "
+                         "left for the next request.", budget, language, len(pending), len(tasks))
         return {text: task.result() for text, task in zip(texts, tasks)
                 if task in done and task.exception() is None and task.result()}
     finally:
@@ -189,7 +209,7 @@ def translate_rationales(items: list, language: str, db,
         found = _translations_for(db, texts, language, run)
     except Exception as exc:
         # Showing the original language is always better than showing nothing.
-        logger.warning("Rationale translation skipped: %s", exc)
+        _log_failure(f"cache:{language}", "Rationale translation skipped for '%s': %s", language, exc)
         return items
     for item in items:
         original = item.get('rationale')
