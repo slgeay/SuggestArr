@@ -36,16 +36,20 @@ class RequestMixin:
             )
             return cursor.fetchone() is not None
 
-    def save_request(self, media_type: str, media_id: str, source: str, user_id: Optional[str] = None, is_anime: bool = False, rationale: Optional[str] = None, source_origin: Optional[str] = None) -> None:
-        """Save a new media request to the database, ignoring duplicates."""
+    def save_request(self, media_type: str, media_id: str, source: str, user_id: Optional[str] = None, is_anime: bool = False, rationale: Optional[str] = None, source_origin: Optional[str] = None, job_id: Optional[int] = None) -> None:
+        """Save a new media request to the database, ignoring duplicates.
+
+        :param job_id: ID of the discover job that produced the request, when it came from a job run.
+            Kept without a foreign key so deleting a job never erases request history.
+        """
         self.logger.debug(f"Saving request: {media_type} {media_id} from {source} (anime={is_anime}, origin={source_origin})")
 
         query = """
 
-            INSERT OR IGNORE INTO requests (media_type, tmdb_request_id, tmdb_source_id, source_origin, requested_by, user_id, is_anime, rationale)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO requests (media_type, tmdb_request_id, tmdb_source_id, source_origin, requested_by, user_id, is_anime, rationale, job_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
-        params = (media_type, str(media_id), source, source_origin, 'SuggestArr', user_id, is_anime, rationale)
+        params = (media_type, str(media_id), source, source_origin, 'SuggestArr', user_id, is_anime, rationale, job_id)
         
         with self.get_connection() as conn:
             cursor = conn.cursor()
@@ -261,7 +265,7 @@ class RequestMixin:
                     (SELECT ump.external_username FROM user_media_profiles ump
                      WHERE ump.external_user_id = r.user_id AND ump.external_username IS NOT NULL LIMIT 1)
                 ) AS user_name, r.source_origin,
-                {feedback_columns}, rt.watched_at, ma.status, ma.url
+                {feedback_columns}, rt.watched_at, ma.status, ma.url, j.name AS job_name
             FROM requests r
             JOIN metadata m ON r.tmdb_request_id = m.media_id AND r.media_type = m.media_type
             {SOURCE_METADATA_JOIN}
@@ -269,6 +273,7 @@ class RequestMixin:
             {feedback_join}
             LEFT JOIN recap_titles rt ON rt.media_type = r.media_type AND rt.tmdb_id = r.tmdb_request_id
             LEFT JOIN media_availability ma ON ma.media_type = r.media_type AND ma.tmdb_id = r.tmdb_request_id
+            LEFT JOIN discover_jobs j ON j.id = r.job_id
             WHERE r.requested_by = 'SuggestArr'
             AND COALESCE(r.tmdb_source_id, '') != 'ai_search'
         """
@@ -339,6 +344,8 @@ class RequestMixin:
                 "availability": row[27] if len(row) > 27 else None,
                 # Seer's link to play the title on Jellyfin, Emby or Plex, once available.
                 "media_url": row[28] if len(row) > 28 else None,
+                # Name of the discover job that produced the request, when it came from a job run.
+                "job_name": row[29] if len(row) > 29 else None,
             })
     
         # Sort sources

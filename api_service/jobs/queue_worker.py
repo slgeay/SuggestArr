@@ -375,7 +375,8 @@ async def _run_worker() -> int:
 
                 db.save_request(media_type, tmdb_id, source_id, user_id,
                                 is_anime=is_anime, rationale=rationale,
-                                source_origin=source_origin)
+                                source_origin=source_origin,
+                                job_id=item.get('job_id'))
 
                 db.mark_pending_submitted(row_id, retry_count)
                 # Expiry tracking must never turn a successful delivery into a retry.
