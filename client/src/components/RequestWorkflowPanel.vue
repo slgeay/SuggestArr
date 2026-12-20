@@ -74,7 +74,7 @@
         <div class="media-card-body flex flex-col gap-1 text-xs">
           <span class="font-semibold text-ink-2">{{ item.media_type === 'movie' ? 'Movie' : 'TV' }}<template v-if="item.rating"> · <i aria-hidden="true" class="fas fa-star text-caution"></i> {{ formatRating(item.rating) }}</template></span>
           <span v-if="item.rationale" class="line-clamp-2 italic leading-snug text-ink-3" :title="item.rationale">“{{ item.rationale }}”</span>
-          <span v-if="item.name" class="line-clamp-2 leading-snug text-ink-3">From {{ item.name }}</span>
+          <span v-if="item.source_title || item.name" class="line-clamp-2 leading-snug text-ink-3">From {{ item.source_title || item.name }}</span>
           <span v-if="item.user_name" class="truncate text-ink-4" :title="`For ${item.user_name}`">For {{ item.user_name }}</span>
           <StreamingProviderBadges :providers="providersFor(item)" :configured-ids="configuredProviderIds" :region="watchProviderRegion" />
           <span v-if="item.seer_target === 'secondary'" class="inline-flex w-fit items-center gap-1 rounded-full bg-raised px-2 py-0.5 text-[0.6875rem] font-semibold text-ink-3"><i aria-hidden="true" class="fas fa-paper-plane"></i>{{ secondaryTargetLabel }}</span>
@@ -97,7 +97,7 @@
             <li v-for="item in confirmation.items" :key="item.id" class="flex items-center gap-3 rounded-ctl border border-edge bg-panel-2 p-2">
               <img v-if="item.poster_path" :src="`https://image.tmdb.org/t/p/w92${item.poster_path}`" alt="" class="h-14 w-10 rounded object-cover" />
               <span v-else class="flex h-14 w-10 items-center justify-center rounded bg-raised text-ink-4"><i aria-hidden="true" class="fas fa-film"></i></span>
-              <span class="flex min-w-0 flex-col"><strong class="truncate text-sm text-ink">{{ item.title || `TMDb ${item.tmdb_id}` }}</strong><small class="text-ink-4">{{ item.media_type === 'movie' ? 'Movie' : 'TV' }}<template v-if="item.name"> · Suggested from {{ item.name }}</template></small></span>
+              <span class="flex min-w-0 flex-col"><strong class="truncate text-sm text-ink">{{ item.title || `TMDb ${item.tmdb_id}` }}</strong><small class="text-ink-4">{{ item.media_type === 'movie' ? 'Movie' : 'TV' }}<template v-if="item.source_title || item.name"> · Suggested from {{ item.source_title || item.name }}</template></small></span>
             </li>
           </ul>
           <p class="m-0 rounded-ctl bg-panel-2 p-3 text-sm leading-relaxed text-ink-3"><i aria-hidden="true" class="fas fa-info-circle mr-1.5 text-brand-ink"></i>Rejected items are archived, not blacklisted. Filter requests by <strong>Rejected</strong> to find and request them again.</p>

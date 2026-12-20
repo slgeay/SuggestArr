@@ -1,15 +1,21 @@
 """Tests for request source tag helpers."""
+import contextlib
 from unittest.mock import patch
 
 from api_service.db import database_manager as dm_mod
 from api_service.db.database_manager import DatabaseManager
 from api_service.db.job_repository import JobRepository
 from api_service.services.request_sources import (
+    AI_SEARCH_LABEL,
+    AI_SEARCH_SOURCE,
     DISCOVER_SOURCE,
+    LLM_RECOMMENDATION_LABEL,
     TRAKT_RECOMMENDATIONS_SOURCE,
+    UNKNOWN_SOURCE_LABEL,
     is_tmdb_metadata_source_id,
     request_source_id_sql,
     request_source_title_sql,
+    resolve_request_source_label,
 )
 
 
@@ -286,3 +292,109 @@ def test_job_watch_stats_count_delivered_and_watched_titles_per_job(tmp_path):
 
     DatabaseManager._instance = None
     assert stats == {1: {"requested": 2, "watched": 1}, 2: {"requested": 1, "watched": 0}}
+
+
+def test_resolve_request_source_label_matches_the_sql_mapping():
+    assert resolve_request_source_label(None) is None
+    assert resolve_request_source_label("") is None
+    assert resolve_request_source_label("555", "Watched Movie") == "Watched Movie"
+    assert resolve_request_source_label(DISCOVER_SOURCE) == "Discover"
+    assert resolve_request_source_label(TRAKT_RECOMMENDATIONS_SOURCE) == "Trakt Recommendations"
+    assert resolve_request_source_label("list_import") == "Import list"
+    assert resolve_request_source_label(AI_SEARCH_SOURCE) == AI_SEARCH_LABEL
+    assert resolve_request_source_label("0") == LLM_RECOMMENDATION_LABEL
+    # A recorded id with no cached metadata stays honest instead of inventing a source.
+    assert resolve_request_source_label("999999") == UNKNOWN_SOURCE_LABEL
+
+
+def test_pending_suggestions_resolve_their_recorded_source(tmp_path):
+    """A pending suggestion shows the item it was derived from, not the job name."""
+    db_file = str(tmp_path / "requests.db")
+    with (
+        patch.object(dm_mod, "DB_PATH", db_file),
+        patch("api_service.db.database_manager.load_env_vars", return_value={"DB_TYPE": "sqlite"}),
+    ):
+        DatabaseManager._instance = None
+        db = DatabaseManager()
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO discover_jobs(id,name,media_type,filters,schedule_type,schedule_value) "
+                "VALUES (1,'Monday discover','movie','{}','interval','1h')"
+            )
+            conn.commit()
+        db.save_metadata({"id": "555", "title": "Watched Movie", "poster_path": "/watched.jpg"}, "movie")
+        db.save_metadata({"id": "101", "title": "Suggested Movie"}, "movie")
+        db.save_metadata({"id": "102", "title": "Suggested Show"}, "tv")
+        db.save_metadata({"id": "103", "title": "Another Suggestion"}, "movie")
+        db.enqueue_request("101", "movie", None, {"_source_id": "555"},
+                           status="awaiting_approval", job_id=1)
+        db.enqueue_request("102", "tv", None, {"_source_id": TRAKT_RECOMMENDATIONS_SOURCE},
+                           status="awaiting_approval", job_id=1)
+        db.enqueue_request("103", "movie", None, {}, status="awaiting_approval", job_id=1)
+
+        # Count the statements of the list call only: setup above is not measured.
+        statements = []
+        original_get_connection = db.get_connection
+
+        @contextlib.contextmanager
+        def counting_connection():
+            with original_get_connection() as conn:
+                conn.set_trace_callback(statements.append)
+                yield conn
+
+        db.get_connection = counting_connection
+        items, total = db.list_suggestions()
+
+    DatabaseManager._instance = None
+
+    by_id = {item["tmdb_id"]: item for item in items}
+    assert total == 3
+    # A TMDb source id resolves to its metadata title and poster...
+    assert by_id["101"]["source_id"] == "555"
+    assert by_id["101"]["source_title"] == "Watched Movie"
+    assert by_id["101"]["source_poster_path"] == "/watched.jpg"
+    # ...a canonical tag resolves to its static label...
+    assert by_id["102"]["source_title"] == "Trakt Recommendations"
+    assert by_id["102"]["source_poster_path"] is None
+    # ...and a row with no recorded source gets None, never the job name.
+    assert by_id["103"]["source_id"] is None
+    assert by_id["103"]["source_title"] is None
+    assert by_id["103"]["source_poster_path"] is None
+    # The job name field itself is untouched for its other consumers.
+    assert {item["name"] for item in items} == {"Monday discover"}
+    # One batched metadata lookup for the whole page, not one query per row.
+    metadata_lookups = [sql for sql in statements if "FROM metadata" in sql]
+    assert len(metadata_lookups) == 1
+    assert "IN" in metadata_lookups[0]
+
+
+def test_pending_suggestions_without_tmdb_sources_skip_the_metadata_lookup(tmp_path):
+    db_file = str(tmp_path / "requests.db")
+    with (
+        patch.object(dm_mod, "DB_PATH", db_file),
+        patch("api_service.db.database_manager.load_env_vars", return_value={"DB_TYPE": "sqlite"}),
+    ):
+        DatabaseManager._instance = None
+        db = DatabaseManager()
+        db.enqueue_request("101", "movie", None, {"_source_id": DISCOVER_SOURCE},
+                           status="awaiting_approval")
+        db.enqueue_request("102", "movie", None, {}, status="awaiting_approval")
+
+        statements = []
+        original_get_connection = db.get_connection
+
+        @contextlib.contextmanager
+        def counting_connection():
+            with original_get_connection() as conn:
+                conn.set_trace_callback(statements.append)
+                yield conn
+
+        db.get_connection = counting_connection
+        items, _total = db.list_suggestions()
+
+    DatabaseManager._instance = None
+
+    by_id = {item["tmdb_id"]: item for item in items}
+    assert by_id["101"]["source_title"] == "Discover"
+    assert by_id["102"]["source_title"] is None
+    assert not [sql for sql in statements if "FROM metadata" in sql]
