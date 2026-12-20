@@ -104,6 +104,26 @@ def request_replacement_log():
         return jsonify({'status': 'error', 'message': 'Unable to fetch replacement log'}), 500
 
 
+@automation_bp.route('/results/reset', methods=['POST'])
+@require_role('admin')
+@limiter.limit('5 per minute')
+def reset_results():
+    """Clear generated suggestions and results while keeping the configuration.
+
+    Removes held suggestions, request history, job run history, season
+    follow-up state, rating prompt delivery state, suggestion feedback, AI
+    Search memory and stale submission locks. Jobs, services, users, API keys,
+    integrations, watch history, the suggestion blacklist and the cleanup log
+    are untouched.
+    """
+    try:
+        deleted = DatabaseManager().reset_suggestions_and_results()
+        return jsonify({'status': 'success', 'deleted': deleted}), 200
+    except Exception as e:
+        logger.error(f"Error resetting suggestions and results: {e}", exc_info=True)
+        return jsonify({'status': 'error', 'message': 'An internal error occurred'}), 500
+
+
 def _feedback_payload():
     data = request.get_json(silent=True) or {}
     feedback = data.get('feedback')
