@@ -152,9 +152,9 @@
           <i aria-hidden="true" class="fas fa-lightbulb"></i> {{ rationaleTitle }}
         </h3>
         <p class="m-0 whitespace-pre-wrap leading-relaxed text-ink-2">{{ item.rationale }}</p>
-        <p v-if="hasOrigin" class="m-0 mt-3 border-t border-brand-ink/15 pt-2.5 text-xs text-ink-3"><template v-if="item.source_title">From <strong class="font-semibold text-ink-2">{{ item.source_title }}</strong></template><template v-if="item.source_title && requestedFor"> · </template><template v-if="requestedFor">for <strong class="font-semibold text-ink-2">{{ requestedFor }}</strong></template></p>
+        <p v-if="hasOrigin" class="m-0 mt-3 border-t border-brand-ink/15 pt-2.5 text-xs text-ink-3"><template v-for="(segment, index) in originSegments" :key="segment.label"><template v-if="index"> · </template>{{ segment.label }} <strong class="font-semibold text-ink-2">{{ segment.value }}</strong></template></p>
       </section>
-      <p v-else-if="hasOrigin" class="m-0 text-sm text-ink-3"><template v-if="item.source_title">From <strong class="font-semibold text-ink-2">{{ item.source_title }}</strong></template><template v-if="item.source_title && requestedFor"> · </template><template v-if="requestedFor">for <strong class="font-semibold text-ink-2">{{ requestedFor }}</strong></template></p>
+      <p v-else-if="hasOrigin" class="m-0 text-sm text-ink-3"><template v-for="(segment, index) in originSegments" :key="segment.label"><template v-if="index"> · </template>{{ segment.label }} <strong class="font-semibold text-ink-2">{{ segment.value }}</strong></template></p>
 
       <dl v-if="hasExtraDetails" class="m-0 grid grid-cols-[max-content_1fr] items-center gap-x-6 gap-y-2.5 text-sm">
         <template v-if="details.cast.length">
@@ -291,8 +291,15 @@ export default {
     requestedFor() {
       return this.item.user_name || this.item.user_id || '';
     },
+    originSegments() {
+      const segments = [];
+      if (this.item.source_title) segments.push({ label: 'From', value: this.item.source_title });
+      if (this.requestedFor) segments.push({ label: 'for', value: this.requestedFor });
+      if (this.item.job_name) segments.push({ label: 'by', value: this.item.job_name });
+      return segments;
+    },
     hasOrigin() {
-      return Boolean(this.item.source_title || this.requestedFor);
+      return this.originSegments.length > 0;
     },
     runtimeLabel() {
       const minutes = Number(this.details?.runtime) || 0;
