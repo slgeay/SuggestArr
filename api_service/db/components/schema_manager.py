@@ -94,6 +94,7 @@ class SchemaManager:
                     requested_by TEXT,
                     user_id TEXT,
                     rationale TEXT,
+                    job_id INTEGER,
                     PRIMARY KEY (media_type, tmdb_request_id),
                     UNIQUE(media_type, tmdb_request_id, tmdb_source_id),
                     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
@@ -1352,6 +1353,12 @@ class SchemaManager:
                 if 'source_origin' not in existing_columns:
                     self.logger.debug("Adding column source_origin...")
                     cursor.execute("ALTER TABLE requests ADD COLUMN source_origin TEXT;")
+                    conn.commit()
+
+                # Add missing job_id column (no FK on purpose: deleting a job must not erase request history)
+                if 'job_id' not in existing_columns:
+                    self.logger.debug("Adding column job_id...")
+                    cursor.execute("ALTER TABLE requests ADD COLUMN job_id INTEGER;")
                     conn.commit()
                     
             except Exception as e:

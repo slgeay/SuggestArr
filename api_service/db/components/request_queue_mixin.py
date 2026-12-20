@@ -354,6 +354,9 @@ class RequestQueueMixin:
                 item['request_profile'] = {key: payload.get(key) for key in ('serverId', 'profileId', 'rootFolder')}
                 item['media_user_id'] = payload.get('_user_id')
                 item['source_id'] = payload.get('_source_id')
+                # The joined discover_jobs name, exposed under an unambiguous key for the
+                # "by <job>" attribution; 'name' stays for existing consumers.
+                item['job_name'] = item.get('name')
                 item['rationale'] = payload.get('_rationale')
                 item['user_name'] = None
                 if item['media_user_id'] is not None:

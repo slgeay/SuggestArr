@@ -916,6 +916,7 @@ export default {
             watched_at: request.watched_at || null,
             availability: request.availability || null,
             media_url: request.media_url || null,
+            job_name: request.job_name || null,
           })),
         }));
 

@@ -101,6 +101,7 @@ def test_migration_keeps_every_row_and_column(db):
         "DROP TABLE requests", "DROP TABLE metadata", OLD_REQUESTS, OLD_METADATA,
         # Columns that add_missing_columns added to old installs after the table was created.
         "ALTER TABLE requests ADD COLUMN is_anime BOOLEAN DEFAULT 0",
+        "ALTER TABLE requests ADD COLUMN job_id INTEGER",
         "CREATE INDEX idx_requests_user ON requests(user_id)",
         ("INSERT INTO requests (tmdb_request_id, media_type, tmdb_source_id, source_origin, requested_by, user_id, "
          "rationale, is_anime) VALUES ('1399', 'movie', '7', 'llm', 'SuggestArr', 'u1', 'because', 1)",),
