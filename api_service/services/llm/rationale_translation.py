@@ -19,7 +19,7 @@ import hashlib
 from typing import Dict, Iterable, Optional
 
 from api_service.config.logger_manager import LoggerManager
-from api_service.services.llm.llm_service import get_llm_client, llm_runtime_config
+from api_service.services.llm.llm_service import get_llm_client, llm_runtime_config, message_text
 from api_service.services.tmdb.localization import needs_translation
 from api_service.utils.asyncio_loop import run_coroutine_sync
 
@@ -112,7 +112,7 @@ async def _translate_one(client, model: str, semaphore: asyncio.Semaphore,
                          language, type(exc).__name__, exc)
             return None
     choices = getattr(response, 'choices', None) or []
-    translated = ((choices[0].message.content if choices else None) or "").strip()
+    translated = message_text(choices[0].message.content if choices else None).strip()
     return translated or None
 
 

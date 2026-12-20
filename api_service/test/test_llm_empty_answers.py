@@ -39,6 +39,36 @@ async def test_an_empty_answer_is_retried_and_the_next_one_is_used():
 
 
 @pytest.mark.asyncio
+async def test_a_list_shaped_answer_is_read_as_text():
+    """Mistral answers content as a list of chunks instead of a string."""
+    midpoint = len(VALID) // 2
+    chunks = [{'type': 'text', 'text': VALID[:midpoint]},
+              {'type': 'text', 'text': VALID[midpoint:]}]
+    result = await call(client_returning(answer(chunks)))
+    assert result.recommendations[0].title == 'Dune'
+
+
+@pytest.mark.asyncio
+async def test_a_list_shaped_answer_with_object_chunks_is_read_as_text():
+    chunk = MagicMock()
+    chunk.text = VALID
+    result = await call(client_returning(answer([chunk])))
+    assert result.recommendations[0].title == 'Dune'
+
+
+@pytest.mark.parametrize('content, expected', [
+    ('abc', 'abc'),
+    (None, ''),
+    (42, ''),
+    ([{'type': 'text', 'text': 'a'}, {'type': 'image_url'}, {'text': 'b'}], 'ab'),
+    ([{'type': 'text'}], ''),
+    ([], ''),
+])
+def test_message_text_normalizes_provider_shapes(content, expected):
+    assert llm_service.message_text(content) == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('empty', [answer(None), answer(''), MagicMock(choices=[])])
 async def test_answers_that_stay_empty_end_as_a_validation_error(empty):
     with pytest.raises(LLMValidationError):

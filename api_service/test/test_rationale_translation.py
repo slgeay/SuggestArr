@@ -163,6 +163,17 @@ def test_an_llm_error_keeps_the_original(monkeypatch):
     assert store.get_rationale_translations([rt.rationale_hash(ORIGINAL)], 'fr') == {}
 
 
+def test_a_list_shaped_llm_answer_is_translated(monkeypatch):
+    """Mistral returns content as a list of chunks; the translation is still read."""
+    store, calls = Store(), []
+    _patch_llm(monkeypatch, _fake_llm(lambda kwargs: [{'type': 'text', 'text': TRANSLATED}], calls))
+
+    items = _items()
+    rt.translate_rationales(items, 'fr', store, run=run)
+
+    assert items[0]['rationale'] == TRANSLATED
+
+
 def test_an_empty_llm_answer_keeps_the_original(monkeypatch):
     store, calls = Store(), []
     _patch_llm(monkeypatch, _fake_llm(lambda kwargs: "   ", calls))
