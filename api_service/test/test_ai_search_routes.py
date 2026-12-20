@@ -248,28 +248,41 @@ class TestAiSearchFeedbackValidation(unittest.IsolatedAsyncioTestCase):
 
 
 class TestAiSearchRationaleLanguage(unittest.IsolatedAsyncioTestCase):
-    """The query page shows result rationales in the reader's language, like the listings."""
+    """The query page shows titles, overviews and rationales in the reader's language."""
 
-    RESULTS = [{'tmdb_id': 1, 'media_type': 'movie', 'title': 'X', 'rationale': 'Because you watched Y.'}]
+    RESULTS = [{'id': 1, 'media_type': 'movie', 'title': 'X', 'overview': 'Some plot.',
+                'rationale': 'Because you watched Y.'}]
 
-    async def _run_query(self, results, env=None, own_language=None, user=None):
+    async def _run_query(self, results, env=None, own_language=None, user=None, integration=None):
         app = Flask(__name__)
         with app.test_request_context(json={'query': 'a mystery'}), \
              patch('api_service.blueprints.ai_search.routes.get_llm_client', return_value=object()), \
              patch('api_service.blueprints.ai_search.routes.AiSearchService') as factory, \
              patch('api_service.blueprints.ai_search.routes.translate_rationales') as translate, \
+             patch('api_service.blueprints.ai_search.routes.localize_items') as localize, \
              patch('api_service.blueprints.ai_search.routes.DatabaseManager') as db_factory, \
              patch('api_service.blueprints.ai_search.routes.load_env_vars', return_value=env or {}), \
              patch('api_service.blueprints.ai_search.routes._verified_media_profile', return_value=None):
             factory.return_value.search = AsyncMock(return_value={'results': results, 'total': len(results)})
             db_factory.return_value.get_user_language.return_value = own_language
+            db_factory.return_value.get_integration.return_value = integration or {}
             if user is not None:
                 g.current_user = user
             response, status = await ai_search_query.__wrapped__()
-        return response, status, translate, db_factory
+        return response, status, translate, localize, db_factory
+
+    async def test_titles_and_overviews_are_localized_for_the_configured_language(self):
+        response, status, _translate, localize, _db = await self._run_query(
+            self.RESULTS, env={'TMDB_LANGUAGE': 'fr'})
+        self.assertEqual(status, 200)
+        localize.assert_called_once()
+        items, language, _db, _api_key, fields = localize.call_args.args
+        self.assertEqual(language, 'fr')
+        self.assertEqual(items, self.RESULTS)
+        self.assertEqual(fields, [('id', 'media_type', 'title', 'overview')])
 
     async def test_rationales_are_translated_for_the_configured_language(self):
-        response, status, translate, _db = await self._run_query(self.RESULTS, env={'TMDB_LANGUAGE': 'fr'})
+        response, status, translate, _localize, _db = await self._run_query(self.RESULTS, env={'TMDB_LANGUAGE': 'fr'})
         self.assertEqual(status, 200)
         translate.assert_called_once()
         items, language, _db = translate.call_args.args
@@ -277,21 +290,45 @@ class TestAiSearchRationaleLanguage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items, self.RESULTS)
 
     async def test_the_readers_own_language_wins_over_the_configured_default(self):
-        _response, _status, translate, _db = await self._run_query(
+        _response, _status, translate, localize, _db = await self._run_query(
             self.RESULTS, env={'TMDB_LANGUAGE': 'fr'}, own_language='de', user={'id': 7, 'role': 'user'})
         _items, language, _db = translate.call_args.args
         self.assertEqual(language, 'de')
+        _items, language, _db, _api_key, _fields = localize.call_args.args
+        self.assertEqual(language, 'de')
 
     async def test_english_reader_keeps_the_original_language_code(self):
-        _response, _status, translate, _db = await self._run_query(self.RESULTS, env={})
+        _response, _status, translate, localize, _db = await self._run_query(self.RESULTS, env={})
         _items, language, _db = translate.call_args.args
         self.assertEqual(language, 'en')
+        _items, language, _db, _api_key, _fields = localize.call_args.args
+        self.assertEqual(language, 'en')
 
-    async def test_results_without_rationales_skip_translation_and_language_lookup(self):
-        # The route already builds a DatabaseManager for the feedback scope; the
-        # translation path must add no language lookup and no translate call.
-        results = [{'tmdb_id': 1, 'media_type': 'movie', 'title': 'X', 'rationale': ''}]
-        response, status, translate, db_factory = await self._run_query(results, env={'TMDB_LANGUAGE': 'fr'})
+    async def test_the_tmdb_api_key_comes_from_the_integration_before_the_environment(self):
+        _response, _status, _translate, localize, _db = await self._run_query(
+            self.RESULTS, env={'TMDB_LANGUAGE': 'fr', 'TMDB_API_KEY': 'env-key'},
+            integration={'api_key': 'integration-key'})
+        _items, _language, _db, api_key, _fields = localize.call_args.args
+        self.assertEqual(api_key, 'integration-key')
+
+    async def test_the_tmdb_api_key_falls_back_to_the_environment(self):
+        _response, _status, _translate, localize, _db = await self._run_query(
+            self.RESULTS, env={'TMDB_LANGUAGE': 'fr', 'TMDB_API_KEY': 'env-key'})
+        _items, _language, _db, api_key, _fields = localize.call_args.args
+        self.assertEqual(api_key, 'env-key')
+
+    async def test_results_without_rationales_still_localize_titles_but_skip_translation(self):
+        results = [{'id': 1, 'media_type': 'movie', 'title': 'X', 'overview': 'Some plot.', 'rationale': ''}]
+        response, status, translate, localize, db_factory = await self._run_query(
+            results, env={'TMDB_LANGUAGE': 'fr'}, user={'id': 7, 'role': 'user'})
         self.assertEqual(status, 200)
         translate.assert_not_called()
+        localize.assert_called_once()
+        db_factory.return_value.get_user_language.assert_called_once()
+
+    async def test_a_search_without_results_touches_neither_helper_nor_the_language_lookup(self):
+        response, status, translate, localize, db_factory = await self._run_query([], env={'TMDB_LANGUAGE': 'fr'})
+        self.assertEqual(status, 200)
+        translate.assert_not_called()
+        localize.assert_not_called()
         db_factory.return_value.get_user_language.assert_not_called()

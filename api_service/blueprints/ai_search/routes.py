@@ -19,7 +19,7 @@ from api_service.services.arr.arr_client import ArrClient
 from api_service.services.config_service import ConfigService
 from api_service.services.llm.llm_service import MAX_GROUP_PEOPLE, get_llm_client
 from api_service.services.llm.rationale_translation import translate_rationales
-from api_service.services.tmdb.localization import display_language
+from api_service.services.tmdb.localization import display_language, localize_items
 from api_service.services.seer.seer_config import get_seer_target_config
 from api_service.services.seer.seer_targets import normalize_seer_target
 
@@ -331,17 +331,29 @@ async def ai_search_query():
                 # History is a convenience; a failure to store it must not lose the results.
                 logger.warning("Could not save AI search history: %s", exc)
 
-        # Show the result rationales in the reader's language, like the listing routes do
-        # (services/llm/rationale_translation.py). Gated on rationales being present so
-        # searches without results never touch the database; any failure keeps the original.
+        # Show titles, overviews and rationales in the reader's language, like the
+        # listing routes do (services/tmdb/localization.py, services/llm/rationale_translation.py).
+        # Gated on results being present so an empty search never touches the database;
+        # any failure keeps the original text.
         results = result.get("results") or []
-        if any(isinstance(item.get("rationale"), str) and item["rationale"].strip() for item in results):
+        if results:
             db = DatabaseManager()
+            env = load_env_vars()
             try:
                 own_language = db.get_user_language(user_id) if user_id is not None else None
             except Exception:
                 own_language = None
-            translate_rationales(results, display_language(own_language, load_env_vars()), db)
+            language = display_language(own_language, env)
+            try:
+                integration = db.get_integration('tmdb') or {}
+                api_key = integration.get('api_key') or env.get('TMDB_API_KEY')
+                # Results carry TMDb's normalized keys: id, title, overview, media_type.
+                localize_items(results, language, db, api_key,
+                               [('id', 'media_type', 'title', 'overview')])
+            except Exception as exc:
+                logger.warning("Could not localize AI search results: %s", exc)
+            if any(isinstance(item.get("rationale"), str) and item["rationale"].strip() for item in results):
+                translate_rationales(results, language, db)
 
         return jsonify({
             "status": "success",
