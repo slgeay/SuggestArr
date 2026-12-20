@@ -583,7 +583,8 @@ def summarize_title_details(data, language, region):
 
     Returns:
         Dict with trailer_url, genres, runtime (minutes or None), cast (up to six
-        {name, character, profile_path}) and providers (subscription services, {name, logo_path}).
+        {name, character, profile_path}), directors (up to two {name, profile_path})
+        and providers (subscription services, {name, logo_path}).
     """
     runtime = data.get('runtime') or next(iter(data.get('episode_run_time') or []), None)
     cast = [
@@ -592,6 +593,13 @@ def summarize_title_details(data, language, region):
         for person in ((data.get('credits') or {}).get('cast') or [])[:6]
         if person.get('name')
     ]
+    # Movies credit a Director; TV series credit their Creator(s). Take both jobs,
+    # in TMDb's order, capped at two.
+    directors = [
+        {'name': person.get('name'), 'profile_path': person.get('profile_path') or None}
+        for person in (data.get('credits') or {}).get('crew') or []
+        if person.get('name') and person.get('job') in ('Director', 'Creator')
+    ][:2]
     regional = ((data.get('watch/providers') or {}).get('results') or {}).get(region) or {}
     providers = [
         {'name': provider['name'], 'logo_path': provider['logo_path']}
@@ -602,6 +610,7 @@ def summarize_title_details(data, language, region):
         'genres': [genre['name'] for genre in data.get('genres') or [] if genre.get('name')],
         'runtime': runtime,
         'cast': cast,
+        'directors': directors,
         'providers': providers,
     }
 
@@ -609,7 +618,7 @@ def summarize_title_details(data, language, region):
 @tmdb_bp.route('/details/<media_type>/<int:tmdb_id>', methods=['GET'])
 def get_title_details(media_type, tmdb_id):
     """
-    Trailer, genres, runtime, main cast and streaming services of one title,
+    Trailer, genres, runtime, main cast, director and streaming services of one title,
     fetched in a single TMDb call for the details modal.
 
     Providers are listed for the configured FILTER_REGION_PROVIDER, falling
@@ -621,7 +630,7 @@ def get_title_details(media_type, tmdb_id):
         tmdb_id    (int) — TMDb id of the title.
 
     Returns:
-        200 with { status, trailer_url, genres, runtime, cast, providers, region }.
+        200 with { status, trailer_url, genres, runtime, cast, directors, providers, region }.
         400 if media_type is invalid or TMDB is not configured.
         502 if TMDB upstream returns an error.
     """
