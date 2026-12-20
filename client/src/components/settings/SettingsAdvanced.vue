@@ -396,6 +396,21 @@ LLM_MODEL=gpt-4o-mini</code></pre>
             </p>
           </div>
         </SectionCard>
+
+        <SectionCard icon="fas fa-rotate-left" title="Suggestions &amp; results" description="Clear generated data without touching your setup." class="lg:row-span-2 lg:grid lg:grid-rows-subgrid lg:gap-y-0">
+          <div class="flex flex-col gap-4">
+            <p class="m-0 text-sm leading-relaxed text-ink-2">
+              Clears held suggestions, request history, job run history, season follow-up state, rating prompts, suggestion feedback, AI Search memory and stale submission locks.
+            </p>
+            <p class="m-0 text-sm leading-relaxed text-ink-2">
+              Keeps your configuration, jobs, users, API keys, integrations, watch history, the suggestion blacklist and the cleanup log.
+            </p>
+            <div class="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-edge pt-4">
+              <span class="min-w-0 flex-[1_1_180px] text-xs text-ink-4">Start fresh after testing, for example. This cannot be undone.</span>
+              <button type="button" class="ui-btn-danger" :disabled="isLoading || isResettingResults" @click="resetResults"><i aria-hidden="true" class="fas fa-triangle-exclamation"></i>Reset suggestions &amp; results</button>
+            </div>
+          </div>
+        </SectionCard>
       </div>
 
       <!-- Request Workflow -->
@@ -543,6 +558,7 @@ import SectionCard from '@/components/ui/SectionCard.vue';
 import AppDialog from '@/components/ui/AppDialog.vue';
 import axios from 'axios';
 import { confirmDialog } from '@/utils/confirmDialog';
+import { resetSuggestionsAndResults } from '@/api/api';
 import unsavedChangesGuard from './mixins/unsavedChangesGuard';
 import BaseCheckbox from '@/components/common/BaseCheckbox.vue';
 import { languageOptions } from '@/utils/titleLanguage.js';
@@ -588,6 +604,7 @@ export default {
       activeAiGuideTab: 'openai',
       isTestingLlm: false,
       llmStatus: null, // null | 'ok' | 'error', result of the last connection test
+      isResettingResults: false,
       logLevelOptions: [
         { value: 'ERROR', label: 'Error' },
         { value: 'WARNING', label: 'Warning' },
@@ -849,6 +866,27 @@ export default {
           this.$toast.error('Failed to clear cache');
           console.error('Error clearing cache:', error);
         }
+      }
+    },
+
+    async resetResults() {
+      const confirmed = await confirmDialog({
+        title: 'Reset suggestions and results?',
+        message: 'This permanently deletes held suggestions, request history, job run history, season follow-up state, rating prompts, suggestion feedback, AI Search memory and stale submission locks. Your configuration, jobs, users, API keys, integrations, watch history, the suggestion blacklist and the cleanup log are kept. This cannot be undone.',
+        confirmLabel: 'Reset data',
+        danger: true,
+      });
+      if (!confirmed) return;
+      this.isResettingResults = true;
+      try {
+        const { data } = await resetSuggestionsAndResults();
+        const total = Object.values(data.deleted || {}).reduce((sum, count) => sum + count, 0);
+        this.$toast.success(`Reset complete: ${total} row${total === 1 ? '' : 's'} deleted.`);
+      } catch (error) {
+        this.$toast.error('Failed to reset suggestions and results');
+        console.error('Error resetting suggestions and results:', error);
+      } finally {
+        this.isResettingResults = false;
       }
     },
 

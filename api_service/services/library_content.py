@@ -13,12 +13,20 @@ possible:
   through TVDB).
 - Radarr and Sonarr, when configured: every title they manage, monitored or
   not, which covers titles added without going through Seer.
+
+An optional secondary media server (``SECONDARY_*`` settings) widens the same
+"already owned" set: titles present on it are skipped exactly like titles on
+the primary server. It contributes no users, watch history or cleanup
+behaviour, and a failure to reach it never blocks a run.
 """
 from typing import Any, Dict, Optional, Set
 
 from api_service.config.logger_manager import LoggerManager
 
 logger = LoggerManager.get_logger(__name__)
+
+JELLYFIN_COMPATIBLE_SERVICES = ("jellyfin", "emby")
+SUPPORTED_MEDIA_SERVER_SERVICES = (*JELLYFIN_COMPATIBLE_SERVICES, "plex")
 
 
 def existing_content_to_sets(existing_content: Optional[Dict[str, Any]]) -> Dict[str, Set[str]]:
@@ -58,28 +66,32 @@ def merge_content_sets(target: Dict[str, Set[str]], extra: Optional[Dict[str, Se
     return target
 
 
-async def load_media_server_content(env_vars: Dict[str, Any]) -> Dict[str, Set[str]]:
-    """Load the TMDB IDs of every item in the configured media-server libraries.
+async def _fetch_server_content(
+    provider: str,
+    api_url: Optional[str],
+    token: Optional[str],
+    libraries: list,
+    max_content: int,
+) -> Dict[str, Set[str]]:
+    """Load the TMDB IDs of one media server's libraries through its client.
 
-    :param env_vars: Runtime configuration providing ``SELECTED_SERVICE`` and the
-        matching media-server URL, token and library selection.
-    :return: Dict mapping 'movie' / 'tv' to sets of TMDB ID strings; empty when
-        no supported media server is configured.
+    Shared by the primary server (:func:`load_media_server_content`) and the
+    optional secondary server (:func:`load_secondary_media_server_content`) so
+    both apply the exact same "already owned" semantics. Raises on client
+    failure; callers decide whether that is fatal.
+
+    :param provider: ``jellyfin``, ``emby`` or ``plex``.
+    :param api_url: Base URL of the server API.
+    :param token: API token for the server.
+    :param libraries: Library selection list passed to the client; empty means all.
+    :param max_content: Max content hint passed to the client.
+    :return: Dict mapping 'movie' / 'tv' to sets of TMDB ID strings; empty for
+        an unsupported provider.
     """
-    provider = str(env_vars.get("SELECTED_SERVICE") or "").lower()
-    max_content = int(env_vars.get("MAX_CONTENT_CHECKS") or 10)
-
-    if provider in ("jellyfin", "emby"):
+    if provider in JELLYFIN_COMPATIBLE_SERVICES:
         from api_service.services.jellyfin.jellyfin_client import JellyfinClient
 
-        jellyfin_libraries_raw = env_vars.get("JELLYFIN_LIBRARIES")
-        jellyfin_libraries = jellyfin_libraries_raw if isinstance(jellyfin_libraries_raw, list) else []
-        client = JellyfinClient(
-            env_vars.get("JELLYFIN_API_URL"),
-            env_vars.get("JELLYFIN_TOKEN"),
-            max_content,
-            jellyfin_libraries,
-        )
+        client = JellyfinClient(api_url, token, max_content, libraries)
         try:
             await client.init_existing_content()
             return existing_content_to_sets(client.existing_content)
@@ -89,13 +101,11 @@ async def load_media_server_content(env_vars: Dict[str, Any]) -> Dict[str, Set[s
     if provider == "plex":
         from api_service.services.plex.plex_client import PlexClient, normalize_guid_provider_id
 
-        plex_libraries_raw = env_vars.get("PLEX_LIBRARIES")
-        plex_libraries = plex_libraries_raw if isinstance(plex_libraries_raw, list) else []
         client = PlexClient(
-            api_url=env_vars.get("PLEX_API_URL"),
-            token=env_vars.get("PLEX_TOKEN"),
+            api_url=api_url,
+            token=token,
             max_content=max_content,
-            library_ids=plex_libraries,
+            library_ids=libraries,
         )
         try:
             await client.init_existing_content()
@@ -111,6 +121,91 @@ async def load_media_server_content(env_vars: Dict[str, Any]) -> Dict[str, Set[s
             await client.close()
 
     return {}
+
+
+async def load_media_server_content(env_vars: Dict[str, Any]) -> Dict[str, Set[str]]:
+    """Load the TMDB IDs of every item in the configured media-server libraries.
+
+    :param env_vars: Runtime configuration providing ``SELECTED_SERVICE`` and the
+        matching media-server URL, token and library selection.
+    :return: Dict mapping 'movie' / 'tv' to sets of TMDB ID strings; empty when
+        no supported media server is configured.
+    """
+    provider = str(env_vars.get("SELECTED_SERVICE") or "").lower()
+    max_content = int(env_vars.get("MAX_CONTENT_CHECKS") or 10)
+
+    if provider in JELLYFIN_COMPATIBLE_SERVICES:
+        libraries_raw = env_vars.get("JELLYFIN_LIBRARIES")
+        api_url, token = env_vars.get("JELLYFIN_API_URL"), env_vars.get("JELLYFIN_TOKEN")
+    elif provider == "plex":
+        libraries_raw = env_vars.get("PLEX_LIBRARIES")
+        api_url, token = env_vars.get("PLEX_API_URL"), env_vars.get("PLEX_TOKEN")
+    else:
+        return {}
+
+    libraries = libraries_raw if isinstance(libraries_raw, list) else []
+    return await _fetch_server_content(provider, api_url, token, libraries, max_content)
+
+
+def get_secondary_server_config(env_vars: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Extract the optional secondary media server configuration.
+
+    :param env_vars: Flat configuration dictionary.
+    :return: A dict with ``service``, ``api_url``, ``token`` and ``libraries``
+        keys, or ``None`` when the secondary server is not fully configured
+        (any of service, URL or token missing) or uses an unsupported provider.
+    """
+    service = str(env_vars.get("SECONDARY_SERVICE") or "").strip().lower()
+    api_url = str(env_vars.get("SECONDARY_API_URL") or "").strip()
+    token = str(env_vars.get("SECONDARY_TOKEN") or "").strip()
+
+    if not service or not api_url or not token:
+        return None
+    if service not in SUPPORTED_MEDIA_SERVER_SERVICES:
+        logger.warning("Unsupported secondary media server type: %s", service)
+        return None
+
+    libraries_raw = env_vars.get("SECONDARY_LIBRARIES")
+    libraries = libraries_raw if isinstance(libraries_raw, list) else []
+    return {
+        "service": service,
+        "api_url": api_url,
+        "token": token,
+        "libraries": libraries,
+    }
+
+
+async def load_secondary_media_server_content(env_vars: Dict[str, Any]) -> Dict[str, Set[str]]:
+    """Load the TMDB IDs of the optional secondary media server's libraries.
+
+    Fail-open like every other source here: an unreachable or misconfigured
+    secondary server degrades to an empty result rather than blocking the run,
+    and this function never raises.
+
+    :param env_vars: Runtime configuration providing the ``SECONDARY_*`` keys
+        (see :func:`get_secondary_server_config`).
+    :return: Dict mapping 'movie' / 'tv' to sets of TMDB ID strings; empty when
+        no secondary server is configured or the fetch failed.
+    """
+    config = get_secondary_server_config(env_vars)
+    if not config:
+        return {}
+
+    try:
+        max_content = int(env_vars.get("MAX_CONTENT_CHECKS") or 10)
+        content = await _fetch_server_content(
+            config["service"], config["api_url"], config["token"], config["libraries"], max_content,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Could not load the secondary %s library; continuing without it: %s",
+            config["service"], exc,
+        )
+        return {}
+
+    total = sum(len(ids) for ids in content.values())
+    logger.info("Secondary %s library loaded: %d TMDB IDs.", config["service"], total)
+    return content
 
 
 async def load_arr_content(env_vars: Dict[str, Any]) -> Dict[str, Set[str]]:
@@ -149,13 +244,15 @@ async def load_library_content(
     would be checked against the result. Each source is best-effort: if one
     fails, the other is still used, and this function never raises.
 
-    :param env_vars: Runtime configuration (see :func:`load_media_server_content`).
-        Its ``EXCLUDE_DOWNLOADED`` value applies when there is no Seer client.
+    :param env_vars: Runtime configuration (see :func:`load_media_server_content`
+        and :func:`load_secondary_media_server_content`). Its
+        ``EXCLUDE_DOWNLOADED`` value applies when there is no Seer client.
     :param seer_client: SeerClient for this run; its ``exclude_downloaded`` flag
         decides whether anything is loaded. ``None`` when Seer is not configured,
-        in which case only the media server is used.
+        in which case only the media servers are used.
     :param media_server_content: Media-type keyed TMDB ID sets the caller already
-        loaded from the media server. When given, the library is not scanned again.
+        loaded from the primary media server. When given, the primary library is
+        not scanned again; the secondary server (when configured) is still read.
     :return: Dict mapping 'movie' / 'tv' to sets of TMDB ID strings.
     """
     if seer_client is not None:
@@ -173,6 +270,9 @@ async def load_library_content(
             logger.warning("Could not load the media server library; using Seer availability only: %s", exc)
             media_server_content = {}
     content = merge_content_sets({}, media_server_content)
+
+    # Optional secondary media server: same "already owned" semantics, fail-open.
+    merge_content_sets(content, await load_secondary_media_server_content(env_vars))
 
     if seer_client is not None:
         try:

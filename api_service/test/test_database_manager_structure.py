@@ -15,6 +15,7 @@ MIXINS = (
     "request_queue_mixin.py",
     "ai_search_mixin.py",
     "cleanup_mixin.py",
+    "reset_mixin.py",
     "auth_mixin.py",
     "media_user_mixin.py",
 )
@@ -24,7 +25,7 @@ def test_facade_exposes_representative_domain_methods():
     for method in (
         "get_integration", "save_request", "get_metadata", "enqueue_request",
         "set_ai_feedback", "get_cleanup_settings", "create_auth_user",
-        "get_media_user_identity",
+        "get_media_user_identity", "reset_suggestions_and_results",
     ):
         assert callable(getattr(DatabaseManager, method))
 
