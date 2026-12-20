@@ -32,16 +32,19 @@ def public_arr_servers(servers):
 def bind_flat_credentials(incoming, existing):
     """Validate before placeholder merging or persistence can reuse old secrets."""
     result = dict(incoming)
-    for prefix in ('PLEX', 'JELLYFIN', 'SEER', 'RADARR', 'SONARR'):
+    for prefix in ('PLEX', 'JELLYFIN', 'SEER', 'SECONDARY_SEER', 'RADARR', 'SONARR'):
         url_key, token_key = f'{prefix}_API_URL', f'{prefix}_TOKEN'
-        if (prefix == 'SEER' and existing.get(token_key) and token_key in result
+        # Seer-shaped integrations also carry a browser session and login credentials.
+        is_seer = prefix in ('SEER', 'SECONDARY_SEER')
+        session_key = f'{prefix}_SESSION_TOKEN'
+        if (is_seer and existing.get(token_key) and token_key in result
                 and result[token_key] != '***' and result[token_key] != existing.get(token_key)):
-            result['SEER_SESSION_TOKEN'] = ''
+            result[session_key] = ''
         if url_key not in result or not result[url_key]:
             if url_key in result and existing.get(url_key):
                 result[token_key] = ''
-                if prefix == 'SEER':
-                    result['SEER_SESSION_TOKEN'] = ''
+                if is_seer:
+                    result[session_key] = ''
             continue
         new_url = normalize_base_url(result[url_key])
         result[url_key] = new_url
@@ -54,10 +57,10 @@ def bind_flat_credentials(incoming, existing):
             token = result.get(token_key)
             if not isinstance(token, str) or not token or token == '***':
                 raise ValueError('Changing an integration URL requires explicit new credentials')
-            if prefix == 'SEER':
-                result['SEER_SESSION_TOKEN'] = ''
+            if is_seer:
+                result[session_key] = ''
                 # Never carry saved login credentials to a different server.
-                for key in ('SEER_USER_NAME', 'SEER_USER_PSW'):
+                for key in (f'{prefix}_USER_NAME', f'{prefix}_USER_PSW'):
                     if key not in result or result[key] == '***':
                         result[key] = ''
     _bind_ai_key(result, existing)

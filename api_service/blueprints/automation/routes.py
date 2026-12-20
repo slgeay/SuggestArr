@@ -17,6 +17,8 @@ from api_service.services.trakt.feedback_sync import schedule_seen_feedback_sync
 from api_service.jobs.request_expiry import execute_request_expiry
 from api_service.jobs.request_replacement import execute_request_replacements
 from api_service.jobs.season_followup import execute_season_followup
+from api_service.services.seer.seer_config import is_secondary_seer_configured
+from api_service.services.seer.seer_targets import normalize_seer_target
 from api_service.utils.asyncio_loop import run_coroutine_sync
 
 logger = LoggerManager().get_logger("AutomationRoute")
@@ -188,6 +190,25 @@ def _workflow_ids():
     return ids
 
 
+def _parse_seer_target():
+    """Read an optional ``seer_target`` from the request body.
+
+    Returns:
+        (target, error): ``target`` is the normalized ``primary``/``secondary``
+        when the field was sent, None when it was absent (stored payloads keep
+        their recorded target, and rows without one are primary's). ``error``
+        is a 400 response when the secondary was requested but is not
+        configured; otherwise None.
+    """
+    data = request.get_json(silent=True) or {}
+    if data.get('seer_target') is None:
+        return None, None
+    target = normalize_seer_target(data.get('seer_target'))
+    if target == 'secondary' and not is_secondary_seer_configured(load_env_vars()):
+        return None, (jsonify({'status': 'error', 'message': 'Secondary Seer is not configured.'}), 400)
+    return target, None
+
+
 def _suggestion_scope(db):
     return request_scope.suggestion_scope(
         db, g.current_user, load_env_vars(), request.args.get('user_id', ''))
@@ -305,6 +326,10 @@ def _decide_workflow(approve, blacklist=False):
     if ids is None:
         return jsonify({'status': 'error', 'message': 'ids must contain 1 to 100 integers'}), 400
 
+    seer_target, target_error = _parse_seer_target()
+    if target_error:
+        return target_error
+
     db = DatabaseManager()
     scope = _suggestion_scope(db)
     profile = {}
@@ -323,14 +348,18 @@ def _decide_workflow(approve, blacklist=False):
 
     # The profile and the status change are committed together: the worker
     # never picks up a queued row without its profile, and a failed approval
-    # leaves no profile behind.
+    # leaves no profile behind. The optional Seer target follows the same rule.
+    # The kwarg is only passed when the client sent the field, so callers that
+    # never heard of seer_target keep the exact previous call and payloads.
     report = {}
+    target_kwargs = {'seer_target': seer_target} if approve and seer_target is not None else {}
     changed = db.decide_suggestions(
         ids, scope.owner_id, int(g.current_user['id']), approve, blacklist, profiles=profile,
         include_unassigned=scope.include_unassigned, report=report,
         is_admin=g.current_user.get('role') == 'admin',
         # Blacklisting bans this title, not the job's slot: an alternative is still offered.
-        replace_rejected=not approve and load_env_vars().get('REPLACE_REJECTED_REQUESTS') is True)
+        replace_rejected=not approve and load_env_vars().get('REPLACE_REJECTED_REQUESTS') is True,
+        **target_kwargs)
     return jsonify({'status': 'success', 'updated': changed,
                     'ignored_overrides': report.get('ignored_overrides', 0)}), 200
 
@@ -359,9 +388,13 @@ def retry_workflow():
     ids = _workflow_ids()
     if ids is None:
         return jsonify({'status': 'error', 'message': 'ids must contain 1 to 100 integers'}), 400
+    seer_target, target_error = _parse_seer_target()
+    if target_error:
+        return target_error
     db = DatabaseManager()
     scope = _suggestion_scope(db)
-    changed = db.retry_suggestions(ids, scope.owner_id, scope.include_unassigned)
+    target_kwargs = {'seer_target': seer_target} if seer_target is not None else {}
+    changed = db.retry_suggestions(ids, scope.owner_id, scope.include_unassigned, **target_kwargs)
     return jsonify({'status': 'success', 'updated': changed}), 200
 
 
@@ -371,10 +404,15 @@ def request_workflow_again():
     ids = _workflow_ids()
     if ids is None:
         return jsonify({'status': 'error', 'message': 'ids must contain 1 to 100 integers'}), 400
+    seer_target, target_error = _parse_seer_target()
+    if target_error:
+        return target_error
     remove_blacklist = bool((request.get_json(silent=True) or {}).get('remove_blacklist'))
     db = DatabaseManager()
     scope = _suggestion_scope(db)
-    changed = db.request_rejected(ids, scope.owner_id, remove_blacklist, scope.include_unassigned)
+    target_kwargs = {'seer_target': seer_target} if seer_target is not None else {}
+    changed = db.request_rejected(ids, scope.owner_id, remove_blacklist, scope.include_unassigned,
+                                 **target_kwargs)
     return jsonify({'status': 'success', 'updated': changed}), 200
 
 

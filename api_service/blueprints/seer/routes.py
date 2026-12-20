@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from flask import Blueprint, request, jsonify, g
 import aiohttp
 from api_service.services.seer.seer_client import SeerClient
+from api_service.services.seer.seer_config import list_seer_targets
 from api_service.config.config import load_env_vars
 from api_service.config.logger_manager import LoggerManager
 from api_service.db.database_manager import DatabaseManager
@@ -23,7 +24,7 @@ _web_url_cache = {'url': None, 'at': 0.0}
 @seer_bp.before_request
 def check_integration_access():
     if request.method == 'GET' and request.endpoint in ('seer.get_radarr_servers', 'seer.get_sonarr_servers',
-                                                      'seer.get_seer_web_url'):
+                                                      'seer.get_seer_web_url', 'seer.get_seer_targets'):
         if not getattr(g, 'current_user', None):
             return jsonify({'error': 'Authentication required'}), 401
         if request.args or request.get_data():
@@ -35,6 +36,13 @@ def check_integration_access():
 def _request_credentials(data):
     return select_credentials(data, ('SEER_API_URL', 'SEER_TOKEN'), _load_seer_config,
                               optional=('SEER_SESSION_TOKEN',))
+
+
+def _request_secondary_credentials(data):
+    """Secondary Seer credentials: a complete explicit tuple from the body, else the saved config."""
+    return select_credentials(data, ('SECONDARY_SEER_API_URL', 'SECONDARY_SEER_TOKEN'),
+                              _load_secondary_seer_config,
+                              optional=('SECONDARY_SEER_SESSION_TOKEN',))
 
 
 def _load_seer_config():
@@ -51,6 +59,21 @@ def _load_seer_config():
         config.get('api_url', ''),
         config.get('api_key', ''),
         config.get('session_token'),
+    )
+
+
+def _load_secondary_seer_config():
+    """
+    Load the optional secondary Seer credentials from the flat configuration.
+
+    Returns:
+        tuple: (api_url, api_key, session_token) — strings, may be empty/None.
+    """
+    env = load_env_vars()
+    return (
+        env.get('SECONDARY_SEER_API_URL') or '',
+        env.get('SECONDARY_SEER_TOKEN') or '',
+        env.get('SECONDARY_SEER_SESSION_TOKEN'),
     )
 
 
@@ -127,6 +150,108 @@ async def _simple_seer_http_test(api_url, api_key):
     except Exception as e:
         logger.error("Seer HTTP unexpected error: %s", e, exc_info=True)
         return False, "Unexpected error occurred", {}
+
+
+@seer_bp.route('/targets', methods=['GET'])
+def get_seer_targets():
+    """
+    List the Seer targets manual requests can be routed to.
+
+    Any authenticated user may read this (the request UIs render the target
+    choice); it returns no credentials. Both targets are always present so the
+    secondary can be shown as unavailable.
+
+    Returns:
+        200 with ``{targets: [{id, label, configured, web_url}, ...]}`` —
+        primary first, then secondary; web_url is None when unconfigured.
+    """
+    try:
+        return jsonify({'targets': list_seer_targets(load_env_vars())}), 200
+    except Exception as e:
+        logger.error(f'Error loading Seer targets: {str(e)}', exc_info=True)
+        return jsonify({'message': 'Error loading Seer targets', 'type': 'error'}), 500
+
+
+@seer_bp.route('/test-secondary', methods=['GET', 'POST'])
+async def test_secondary_seer_connection():
+    """
+    Test the optional secondary Seer connection (admin only).
+
+    Credentials come from the request body when a complete explicit tuple is
+    supplied (e.g. during setup), otherwise from the saved SECONDARY_SEER_*
+    configuration — the same rule as the primary /test endpoint.
+    """
+    try:
+        config_data = request.get_json(silent=True) or {}
+        try:
+            api_url, api_key, session_token = _request_secondary_credentials(config_data)
+        except ValueError:
+            return jsonify({'message': 'A complete explicit URL and token are required', 'type': 'error'}), 400
+
+        if not api_key or not api_url:
+            return jsonify({
+                'message': 'Secondary Seer is not configured',
+                'status': 'error'
+            }), 400
+
+        try:
+            validate_url(api_url, allow_private=True)
+        except ValueError as exc:
+            return jsonify({'message': str(exc), 'status': 'error'}), 400
+
+        http_success, http_message, http_data = await _simple_seer_http_test(api_url, api_key)
+
+        if not http_success:
+            return jsonify({
+                'message': f'HTTP test failed: {http_message}',
+                'status': 'error'
+            }), 400
+
+        try:
+            async with SeerClient(api_url=api_url, api_key=api_key, session_token=session_token) as seer_client:
+                users = await seer_client.get_all_users()
+
+                if users and isinstance(users, list) and len(users) > 0:
+                    return jsonify({
+                        'message': 'Secondary Seer connection successful!',
+                        'status': 'success',
+                        'data': {
+                            'users_count': len(users),
+                            'server_url': api_url,
+                            **http_data
+                        }
+                    }), 200
+                elif users and isinstance(users, list):
+                    return jsonify({
+                        'message': 'Secondary Seer connection successful but no users found',
+                        'status': 'success',
+                        'data': {
+                            'users_count': 0,
+                            'server_url': api_url,
+                            **http_data
+                        }
+                    }), 200
+                else:
+                    return jsonify({
+                        'message': 'HTTP connection successful but API authentication failed',
+                        'status': 'error',
+                        'data': http_data
+                    }), 400
+
+        except Exception as client_error:
+            logger.error(f'Secondary Seer client test failed: {str(client_error)}', exc_info=True)
+            return jsonify({
+                'message': 'HTTP connection successful but client test failed',
+                'status': 'error',
+                'data': http_data
+            }), 400
+
+    except Exception as e:
+        logger.error(f'Error testing secondary Seer connection: {str(e)}', exc_info=True)
+        return jsonify({
+            'message': 'Error testing secondary Seer connection',
+            'status': 'error'
+        }), 500
 
 
 @seer_bp.route('/test', methods=['GET', 'POST'])
