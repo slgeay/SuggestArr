@@ -27,6 +27,7 @@
           <OmdbCard v-if="showSection('omdb')" />
           <TraktCard v-if="showSection('trakt')" />
           <SimklCard v-if="showSection('simkl')" />
+          <SecondaryMediaServerCard v-if="!wizardMode" />
         </div>
       </section>
     </div>
@@ -52,6 +53,7 @@ import MdblistCard from './services/MdblistCard.vue';
 import OmdbCard from './services/OmdbCard.vue';
 import TraktCard from './services/TraktCard.vue';
 import SimklCard from './services/SimklCard.vue';
+import SecondaryMediaServerCard from './services/SecondaryMediaServerCard.vue';
 
 /**
  * Connections page: one card per service (./services), plus the shared draft,
@@ -60,7 +62,7 @@ import SimklCard from './services/SimklCard.vue';
 export default {
   name: 'SettingsServices',
   mixins: [unsavedChangesGuard],
-  components: { PageHeader, MediaServerCard, SeerCard, TmdbCard, ArrCard, RequestBackendChoice, MdblistCard, OmdbCard, TraktCard, SimklCard },
+  components: { PageHeader, MediaServerCard, SeerCard, TmdbCard, ArrCard, RequestBackendChoice, MdblistCard, OmdbCard, TraktCard, SimklCard, SecondaryMediaServerCard },
   provide() {
     return { services: this };
   },
@@ -195,6 +197,10 @@ export default {
           SEER_ANIME_PROFILE_CONFIG: this.localConfig.SEER_ANIME_PROFILE_CONFIG || {},
           SEER_REQUEST_DELAY: this.localConfig.SEER_REQUEST_DELAY ?? 2,
           SELECTED_USERS: this.localConfig.SELECTED_USERS || [],
+          SECONDARY_SERVICE: this.localConfig.SECONDARY_SERVICE || '',
+          SECONDARY_API_URL: this.localConfig.SECONDARY_API_URL || '',
+          SECONDARY_TOKEN: this._secretValue('SECONDARY_TOKEN') || '',
+          SECONDARY_LIBRARIES: this.localConfig.SECONDARY_LIBRARIES || [],
         });
         await this.$emit('save-section', { section: 'services', data: dataToSave });
         this.originalConfig = { ...this.localConfig };
@@ -210,8 +216,9 @@ export default {
         TRAKT_CLIENT_ID: '', TRAKT_CLIENT_SECRET: '', TRAKT_SYNC_SEEN_FEEDBACK: false, SIMKL_CLIENT_ID: '',
         SEER_API_URL: '', SEER_EXTERNAL_URL: '', SEER_TOKEN: '', SEER_USER_NAME: null, SEER_USER_PSW: null,
         SEER_SESSION_TOKEN: null, SEER_ANIME_PROFILE_CONFIG: {}, SEER_REQUEST_DELAY: 2, SELECTED_USERS: [],
+        SECONDARY_SERVICE: '', SECONDARY_API_URL: '', SECONDARY_TOKEN: '', SECONDARY_LIBRARIES: [],
       };
-      if (await confirmDialog({ title: 'Reset service settings?', message: 'All connections are cleared and saved: TMDb, your media server, Seer, Trakt, Simkl, OMDb, MDBList, Radarr and Sonarr.', confirmLabel: 'Reset', danger: true })) {
+      if (await confirmDialog({ title: 'Reset service settings?', message: 'All connections are cleared and saved: TMDb, your media servers, Seer, Trakt, Simkl, OMDb, MDBList, Radarr and Sonarr.', confirmLabel: 'Reset', danger: true })) {
         this.localConfig = { ...this.localConfig, ...defaults };
         this.resetCount += 1; // each card forgets its connection state (serviceCard onReset)
         await this.saveSettings();

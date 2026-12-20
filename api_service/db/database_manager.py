@@ -33,6 +33,7 @@ from api_service.db.components.request_mixin import RequestMixin
 from api_service.db.components.request_queue_mixin import RequestQueueMixin
 from api_service.db.components.request_expiry_mixin import RequestExpiryMixin
 from api_service.db.components.request_replacement_mixin import RequestReplacementMixin
+from api_service.db.components.reset_mixin import ResetMixin
 from api_service.db.components.schema_manager import SchemaManager
 from api_service.db.components.suggestion_feedback_mixin import SuggestionFeedbackMixin
 from api_service.db.components.translation_mixin import TranslationMixin
@@ -44,7 +45,7 @@ from api_service.db.components.season_followup_mixin import SeasonFollowupMixin
 from api_service.db.components.simkl_mixin import SimklMixin
 
 
-class DatabaseManager(IntegrationMixin, RequestMixin, MetadataMixin, RequestQueueMixin, RequestExpiryMixin, RequestReplacementMixin, SuggestionFeedbackMixin, TranslationMixin, AiSearchMixin, CleanupMixin, AuthMixin, MediaUserMixin, WebhookMixin, WatchedMediaMixin, RatingPromptMixin, SimklMixin, SeasonFollowupMixin):
+class DatabaseManager(IntegrationMixin, RequestMixin, MetadataMixin, RequestQueueMixin, RequestExpiryMixin, RequestReplacementMixin, SuggestionFeedbackMixin, TranslationMixin, AiSearchMixin, CleanupMixin, AuthMixin, MediaUserMixin, WebhookMixin, WatchedMediaMixin, RatingPromptMixin, SimklMixin, SeasonFollowupMixin, ResetMixin):
     """Singleton database manager with connection pooling."""
     
     _instance = None
