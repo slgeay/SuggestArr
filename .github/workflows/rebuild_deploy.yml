@@ -1,12 +1,21 @@
 name: Rebuild deploy branch
 
-# Fork-only integration pipeline. deploy = main + every topic branch, built and
-# published to GHCR. Restricted to workflow_dispatch while the topic branches
-# are being migrated to upstream v3; push triggers are re-enabled once they are.
+# Fork-only integration pipeline. deploy = main + every topic branch, tested as
+# a whole, then published to GHCR. Any merge conflict fails the run: publishing
+# a deploy that silently lost a feature is worse than no deploy.
 permissions:
   contents: read
 
 on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+      - 'fix/**'
+      - 'ci/**'
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   workflow_dispatch:
 
 concurrency:
@@ -15,6 +24,7 @@ concurrency:
 
 jobs:
   rebuild:
+    name: Merge topic branches, test the result, publish deploy
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -78,8 +88,6 @@ jobs:
             fi
 
             git merge --abort || true
-            # Any conflict means the published artifact would silently lose a
-            # feature, so the run fails instead of shipping a partial deploy.
             echo "::error::Merge conflict while merging origin/${branch} into deploy"
             exit 1
           done
@@ -88,7 +96,41 @@ jobs:
           echo "Skipped branches: ${skipped[*]:-none}"
           echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
-          # Pin the lease to the ref we just fetched: a plain --force-with-lease
+      # The merged tree exists only on this runner, so the integration gate runs
+      # here, before anything is pushed. A red gate means deploy is not moved and
+      # no image is published.
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '20'
+
+      - name: Test the merged tree (backend)
+        run: |
+          pip install -r api_service/requirements.txt -r api_service/requirements.dev.txt
+          cd api_service && python -m pytest --tb=short -q
+
+      - name: Test the merged tree (frontend)
+        run: |
+          cd client
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          npm test
+          npx eslint --ext .js,.vue src/
+          npm run build
+
+      - name: Publish deploy branch
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          set -euo pipefail
+          # Pin the lease to the ref fetched above: a plain --force-with-lease
           # re-reads the remote-tracking ref and can overwrite a newer deploy.
           if git show-ref --verify --quiet refs/remotes/origin/deploy; then
             lease=$(git rev-parse refs/remotes/origin/deploy)
