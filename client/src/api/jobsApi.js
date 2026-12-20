@@ -85,10 +85,11 @@ export const jobsApi = {
   },
 
   /**
-   * Run a job immediately.
+   * Run a job immediately. The job runs in a background thread so the web server stays
+   * responsive; this returns at once with the run to poll.
    * @param {number} jobId - Job ID.
    * @param {boolean} force - Skip the pauses ("Run anyway"); never skips the one-run-at-a-time rule.
-   * @returns {Promise<Object>} Response with execution result, or `status: 'paused'` with the reason.
+   * @returns {Promise<Object>} Response with `status: 'started'` and `run_id`, or 409 when the job is busy.
    */
   async runJobNow(jobId, force = false) {
     const response = await axios.post(`/api/jobs/${jobId}/run`, force ? { force: true } : {});
@@ -106,6 +107,25 @@ export const jobsApi = {
       params: { limit }
     });
     return response.data;
+  },
+
+  /**
+   * Poll a background run until it reaches a terminal status.
+   * @param {number} jobId - Job ID.
+   * @param {number} runId - Execution id returned by runJobNow.
+   * @param {Object} options - { intervalMs, timeoutMs } polling cadence and give-up deadline.
+   * @returns {Promise<Object>} The run's history record (status: completed|skipped|failed).
+   * @throws {Error} When the run does not finish within timeoutMs.
+   */
+  async waitForJobRun(jobId, runId, { intervalMs = 2000, timeoutMs = 10 * 60 * 1000 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const data = await this.getJobHistory(jobId, 50);
+      const run = (data.history || []).find((row) => row.id === runId);
+      if (run && ['completed', 'skipped', 'failed'].includes(run.status)) return run;
+      if (Date.now() > deadline) throw new Error('Timed out waiting for the job run to finish');
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
   },
 
   /**

@@ -105,6 +105,7 @@
 
 <script>
 import axios from 'axios';
+import { jobsApi } from '@/api/jobsApi';
 import AppDialog from '@/components/ui/AppDialog.vue';
 import MediaCard from '@/components/ui/MediaCard.vue';
 import MediaGridSkeleton from '@/components/ui/MediaGridSkeleton.vue';
@@ -318,11 +319,13 @@ export default {
       this.pausedMessage = '';
       try {
         const { data } = await axios.post(`/api/jobs/${jobId}/run`, force === true ? { force: true } : {});
+        // The job runs in a background thread; poll its history record for the outcome.
+        const run = await jobsApi.waitForJobRun(jobId, data.run_id);
         // A paused job did not run: say why and offer to run it anyway.
-        if (data?.status === 'paused') { this.pausedMessage = data.message; this.pausedJobId = jobId; }
+        if (run.status === 'skipped') { this.pausedMessage = run.error_message || 'Job paused.'; this.pausedJobId = jobId; }
         await this.load(1);
       } catch (error) {
-        this.$toast.open({ message: error.response?.status === 409 ? 'This job is already running.' : (error.response?.data?.message || 'Could not run the job'), type: 'error' });
+        this.$toast.open({ message: error.response?.status === 409 ? 'This job is already running.' : (error.response?.data?.message || error.message || 'Could not run the job'), type: 'error' });
       } finally { this.running = false; }
     }
   }

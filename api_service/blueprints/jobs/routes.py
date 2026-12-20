@@ -882,10 +882,15 @@ def _wants_force() -> bool:
 @limiter.limit("5 per minute")
 def run_job_now(job_id: int):
     """
-    Execute a job immediately, with the same rules as a scheduled run.
+    Start a job immediately, with the same rules as a scheduled run, in a background thread.
 
     The pauses (approvals waiting, Seer/Radarr/Sonarr queue, unwatched suggestions) apply, and so does
     the one-run-at-a-time rule. ``force`` ("Run anyway") skips the pauses only.
+
+    The job never runs on the request thread: asgiref serves every Flask request on a single shared
+    thread, so executing a job inline would freeze the whole server for the duration of the run.
+    The outcome (completed, paused with its reason, failed) is recorded in the job's execution
+    history; clients poll ``GET /api/jobs/<id>/history`` for the run id returned here.
 
     Admin users can run any job.
     Normal users can only run jobs they own.
@@ -894,8 +899,8 @@ def run_job_now(job_id: int):
         job_id: ID of the job to run.
 
     Returns:
-        JSON with execution result, ``paused`` (with the reason) when a pause applies and force was not
-        given, or 409 when the job is already running.
+        202 with ``status: 'started'`` and ``run_id`` once the background thread is spawned,
+        or 409 when the job is already running.
     """
     try:
         repository = JobRepository()
@@ -925,30 +930,24 @@ def run_job_now(job_id: int):
         except Exception:
             manager.release(job_id)
             raise
-        report = manager._execute_job(job_id, execution_id=exec_id, force=force, reserved=True)
-
-        if report['status'] == 'skipped':
-            reason = report.get('reason') or 'a pause applies'
-            return jsonify({
-                'status': 'paused',
-                'reason': reason,
-                'message': f'Job paused: {reason}.',
-                'results_count': 0,
-                'requested_count': 0,
-                'run_id': exec_id,
-            }), 200
-        if report['status'] == 'completed' and report.get('success'):
-            return jsonify({
-                'status': 'success',
-                'message': 'Job executed successfully',
-                'results_count': report['results_count'],
-                'requested_count': report['requested_count'],
-                'run_id': exec_id,
-            }), 200
+        # Run the job on its own thread, like enqueue_job_run and run-all do. Executing it here
+        # would occupy the single shared WSGI thread and block every other request until the
+        # job (LLM calls included) finishes.
+        try:
+            threading.Thread(
+                target=manager._execute_job,
+                args=(job_id, exec_id, force, True),
+                daemon=True,
+            ).start()
+        except Exception:
+            manager.release(job_id)
+            repository.finish_execution_if_open(exec_id, 'failed', 'Could not start the job thread')
+            raise
         return jsonify({
-            'status': 'error',
-            'message': report.get('error_message') or report.get('reason') or 'Job execution failed'
-        }), 500
+            'status': 'started',
+            'message': 'Job started in the background.',
+            'run_id': exec_id,
+        }), 202
 
     except Exception as e:
         logger.error(f"Error running job {job_id}: {e}", exc_info=True)

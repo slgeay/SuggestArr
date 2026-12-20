@@ -268,27 +268,79 @@ def post_run(client, patches, query=''):
         return client.post(f'/api/jobs/1/run{query}')
 
 
-def test_run_now_reports_a_pause_with_its_reason_and_force_runs_anyway():
+class FakeThread:
+    """Capture the job thread the route spawns instead of starting a real one.
+
+    With ``run_inline`` the captured target runs when ``start()`` is called, which
+    exercises the whole background path deterministically; without it the test can
+    assert the request returned while the job has not run at all.
+    """
+    instances = []
+    run_inline = False
+
+    def __init__(self, target=None, args=(), kwargs=None, daemon=None):
+        self.target = target
+        self.args = args
+        self.kwargs = kwargs or {}
+        self.daemon = daemon
+        FakeThread.instances.append(self)
+
+    def start(self):
+        if FakeThread.run_inline:
+            self.target(*self.args, **self.kwargs)
+
+
+def patch_thread(run_inline=False):
+    FakeThread.instances = []
+    FakeThread.run_inline = run_inline
+    return patch.object(jobs_routes.threading, 'Thread', FakeThread)
+
+
+def test_run_now_returns_202_without_running_the_job_on_the_request_thread():
+    manager = make_manager()
+    client, repository, patches = jobs_client(manager)
+    with patch_thread(), patches[0], patches[1], patches[2]:
+        response = client.post('/api/jobs/1/run')
+    assert response.status_code == 202
+    body = response.get_json()
+    assert body['status'] == 'started' and body['run_id'] == 55
+    # The job was handed to a daemon thread, not executed inline: the request returned
+    # while the executor has not run, which is what keeps the web server responsive.
+    assert len(FakeThread.instances) == 1
+    thread = FakeThread.instances[0]
+    assert thread.target == manager._execute_job
+    assert thread.args == (1, 55, False, True)
+    assert thread.daemon is True
+    manager._job_executors['discover'].assert_not_awaited()
+    # The reservation stays held until the background run releases it.
+    assert manager.is_running(1)
+    manager.release(1)
+
+
+def test_run_now_pause_and_force_outcomes_are_recorded_in_history():
     manager = make_manager()
     client, repository, patches = jobs_client(manager)
     approvals, pending, reason, webhook = gates(approvals=True)
-    with approvals, pending, reason, webhook:
-        paused = post_run(client, patches)
-        forced = post_run(client, patches, '?force=true')
-    assert paused.status_code == 200
-    body = paused.get_json()
-    assert body['status'] == 'paused' and 'awaiting approval' in body['reason'] and body['run_id'] == 55
-    assert forced.status_code == 200 and forced.get_json()['status'] == 'success'
-    assert forced.get_json()['results_count'] == 3 and forced.get_json()['requested_count'] == 2
+    with approvals, pending, reason, webhook, patch_thread(run_inline=True), patches[0], patches[1], patches[2]:
+        paused = client.post('/api/jobs/1/run')
+        forced = client.post('/api/jobs/1/run?force=true')
+    assert paused.status_code == 202 and paused.get_json()['run_id'] == 55
+    # A pause is no longer reported in the response: the background run records it.
+    manager.repository.log_execution_end.assert_any_call(
+        exec_id=55, status='skipped', results_count=0, requested_count=0,
+        error_message='Paused: suggestions are awaiting approval in SuggestArr.')
+    assert forced.status_code == 202
+    manager._job_executors['discover'].assert_awaited_once()
 
 
 def test_run_now_accepts_force_in_the_json_body():
     manager = make_manager()
     client, _, patches = jobs_client(manager)
-    approvals, pending, reason, webhook = gates(approvals=True)
-    with approvals, pending, reason, webhook, patches[0], patches[1], patches[2]:
+    with patch_thread(), patches[0], patches[1], patches[2]:
         response = client.post('/api/jobs/1/run', json={'force': True})
-    assert response.get_json()['status'] == 'success'
+    assert response.status_code == 202
+    assert FakeThread.instances[0].args == (1, 55, True, True)
+    manager.release(1)
 
 
 def test_run_now_returns_409_for_a_busy_job_even_with_force_and_creates_no_history_row():
@@ -301,14 +353,15 @@ def test_run_now_returns_409_for_a_busy_job_even_with_force_and_creates_no_histo
     manager.release(1)
 
 
-def test_run_now_failure_is_reported_and_releases_the_reservation():
+def test_run_now_failure_is_recorded_in_history_and_releases_the_reservation():
     manager = make_manager(executor=AsyncMock(
         return_value=SimpleNamespace(success=False, results_count=0, requested_count=0, error_message='TMDb down')))
     client, _, patches = jobs_client(manager)
     approvals, pending, reason, webhook = gates()
-    with approvals, pending, reason, webhook:
+    with approvals, pending, reason, webhook, patch_thread(run_inline=True):
         response = post_run(client, patches)
-    assert response.status_code == 500 and response.get_json()['message'] == 'TMDb down'
+    assert response.status_code == 202
+    manager.repository.finish_execution_if_open.assert_called_once_with(55, 'failed', 'TMDb down')
     assert manager.try_reserve(1) is True
     manager.release(1)
 

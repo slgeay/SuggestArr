@@ -541,12 +541,13 @@ export default {
           message: `Running job: ${job.name}...`,
           type: 'info'
         });
-        const response = await jobsApi.runJobNow(job.id, force);
-        if (response.status === 'paused') {
-          this.pausedRun = { job, message: response.message };
-        } else if (response.status === 'success') {
+        const started = await jobsApi.runJobNow(job.id, force);
+        const run = await jobsApi.waitForJobRun(job.id, started.run_id);
+        if (run.status === 'skipped') {
+          this.pausedRun = { job, message: run.error_message || 'Job paused.' };
+        } else if (run.status === 'completed') {
           this.$toast.open({
-            message: `Job completed: ${response.results_count} found, ${response.requested_count} enqueued for Seer`,
+            message: `Job completed: ${run.results_count} found, ${run.requested_count} enqueued for Seer`,
             type: 'success',
             duration: 10000
           });
@@ -555,14 +556,14 @@ export default {
           await this.pollQueueStatus();
         } else {
           this.$toast.open({
-            message: response.message || 'Job failed',
+            message: run.error_message || 'Job failed',
             type: 'error'
           });
         }
       } catch (error) {
         console.error('Failed to run job:', error);
         this.$toast.open({
-          message: error.response?.status === 409 ? 'This job is already running.' : (error.response?.data?.message || 'Failed to run job'),
+          message: error.response?.status === 409 ? 'This job is already running.' : (error.response?.data?.message || error.message || 'Failed to run job'),
           type: 'error'
         });
       } finally {
