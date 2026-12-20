@@ -10,7 +10,7 @@ from flask import Blueprint, g, jsonify, request
 
 from api_service.auth.limiter import limiter
 from api_service.auth.middleware import require_tab
-from api_service.config.config import ARR_INSTANCES, arr_default_profile, get_request_backend
+from api_service.config.config import ARR_INSTANCES, arr_default_profile, get_request_backend, load_env_vars
 from api_service.config.logger_manager import LoggerManager
 from api_service.db.components.suggestion_feedback_mixin import FEEDBACK_REASONS, FEEDBACK_VALUES
 from api_service.db.database_manager import DatabaseManager
@@ -18,6 +18,8 @@ from api_service.services.ai_search.ai_search_service import AiSearchService
 from api_service.services.arr.arr_client import ArrClient
 from api_service.services.config_service import ConfigService
 from api_service.services.llm.llm_service import MAX_GROUP_PEOPLE, get_llm_client
+from api_service.services.llm.rationale_translation import translate_rationales
+from api_service.services.tmdb.localization import display_language
 from api_service.services.seer.seer_config import get_seer_target_config
 from api_service.services.seer.seer_targets import normalize_seer_target
 
@@ -329,9 +331,21 @@ async def ai_search_query():
                 # History is a convenience; a failure to store it must not lose the results.
                 logger.warning("Could not save AI search history: %s", exc)
 
+        # Show the result rationales in the reader's language, like the listing routes do
+        # (services/llm/rationale_translation.py). Gated on rationales being present so
+        # searches without results never touch the database; any failure keeps the original.
+        results = result.get("results") or []
+        if any(isinstance(item.get("rationale"), str) and item["rationale"].strip() for item in results):
+            db = DatabaseManager()
+            try:
+                own_language = db.get_user_language(user_id) if user_id is not None else None
+            except Exception:
+                own_language = None
+            translate_rationales(results, display_language(own_language, load_env_vars()), db)
+
         return jsonify({
             "status": "success",
-            "results": result.get("results", []),
+            "results": results,
             "ai_reasoning": result.get("ai_reasoning", {}),
             "total": result.get("total", 0),
         }), 200
