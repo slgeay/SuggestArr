@@ -82,6 +82,9 @@ def test_openapi_documents_public_filters_and_full_resource_schemas():
     assert action_request['content']['application/json']['example'] == {
         'action': 'approve', 'ids': [123], 'remove_blacklist': False,
     }
+    action_properties = spec['components']['schemas']['SuggestionAction']['properties']
+    assert action_properties['seer_target']['enum'] == ['primary', 'secondary']
+    assert action_properties['seer_target']['default'] == 'primary'
 
 
 def test_run_detail_includes_credential_free_delivery_correlation():

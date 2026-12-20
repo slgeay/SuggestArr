@@ -624,6 +624,11 @@ components:
           items: {type: integer}
           description: Suggestion IDs to update.
         remove_blacklist: {type: boolean, default: false, description: Valid only with request_again; removes a matching blacklist entry.}
+        seer_target:
+          type: string
+          enum: [primary, secondary]
+          default: primary
+          description: Optional Seer instance for the actions that deliver a request (approve, retry, request_again). Rejected with 400 when secondary is not configured. Validated but not applied by reject and blacklist, which submit nothing.
 security:
   - bearerAuth: []
   - apiKeyAuth: []
