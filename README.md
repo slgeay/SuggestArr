@@ -144,6 +144,19 @@ It looks at requests created by SuggestArr, waits for the configured grace perio
 
 Cleanup is off by default and starts safely in dry-run mode. Always run dry-run first and review the audit log before enabling real deletions.
 
+### Reset suggestions and results
+
+**Advanced -> Suggestions & Results** clears what SuggestArr generated so far:
+
+- pending suggestions awaiting approval
+- the history of requests sent to Seer
+- job run history
+- AI Search memory and feedback
+
+Your configuration is not touched: services and API keys, jobs and schedules, users, integrations, the suggestion blacklist and the cleanup audit log are kept.
+
+After a reset, jobs can suggest titles again that were already requested, so review your filters before the next run.
+
 ## AI-Powered Recommendations (Beta)
 
 SuggestArr includes an optional AI recommendation engine that analyzes your watch history and suggests titles that match your taste, with a short explanation for each pick.

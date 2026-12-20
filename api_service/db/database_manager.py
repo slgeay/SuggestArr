@@ -30,10 +30,11 @@ from api_service.db.components.media_user_mixin import MediaUserMixin
 from api_service.db.components.metadata_mixin import MetadataMixin
 from api_service.db.components.request_mixin import RequestMixin
 from api_service.db.components.request_queue_mixin import RequestQueueMixin
+from api_service.db.components.reset_mixin import ResetMixin
 from api_service.db.components.schema_manager import SchemaManager
 
 
-class DatabaseManager(IntegrationMixin, RequestMixin, MetadataMixin, RequestQueueMixin, AiSearchMixin, CleanupMixin, AuthMixin, MediaUserMixin):
+class DatabaseManager(IntegrationMixin, RequestMixin, MetadataMixin, RequestQueueMixin, AiSearchMixin, CleanupMixin, ResetMixin, AuthMixin, MediaUserMixin):
     """Singleton database manager with connection pooling."""
     
     _instance = None

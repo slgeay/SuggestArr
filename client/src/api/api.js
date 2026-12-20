@@ -208,6 +208,9 @@ export const setCleanupSettings = (payload) => axios.post('/api/cleanup/settings
 export const runCleanupNow = (dryRun = null) => axios.post('/api/cleanup/run', dryRun === null ? {} : { dry_run: dryRun });
 export const getCleanupLog = (limit = 100) => axios.get('/api/cleanup/log', { params: { limit } });
 
+// Reset generated suggestions and results (keeps configuration, jobs and users)
+export const resetSuggestionsAndResults = () => axios.post('/api/automation/results/reset');
+
 // Config export: download a configuration snapshot (admin only)
 export const exportConfig = (includeSecrets = false) => {
     return axios.get('/api/config/export', {

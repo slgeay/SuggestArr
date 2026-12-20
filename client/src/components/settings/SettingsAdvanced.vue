@@ -635,6 +635,28 @@ LLM_MODEL=gpt-4o-mini</code></pre>
 
       <div class="settings-group">
         <h3>
+          <i class="fas fa-eraser"></i>
+          Suggestions &amp; Results
+        </h3>
+        <p class="section-description">
+          Clear what SuggestArr generated so far: pending suggestions, request history,
+          job run history and AI Search memory. Your configuration, jobs, users and API keys are kept.
+        </p>
+        <div class="configuration-actions">
+          <button
+            type="button"
+            class="btn btn-danger"
+            :disabled="isLoading || isResettingResults"
+            @click="showResetResultsModal = true"
+          >
+            <i class="fas fa-eraser"></i>
+            Reset Suggestions &amp; Results
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <h3>
           <i class="fas fa-file-export"></i>
           Configuration Management
         </h3>
@@ -682,6 +704,53 @@ LLM_MODEL=gpt-4o-mini</code></pre>
         Reset to Defaults
       </button>
     </div>
+
+    <!-- Reset Suggestions & Results Confirmation Modal -->
+    <teleport to="body">
+      <transition name="modal-fade">
+        <div v-if="showResetResultsModal" class="modal-overlay" @click.self="closeResetResultsModal">
+          <div class="modal-box modal-box--compact" role="dialog" aria-modal="true" aria-labelledby="reset-results-title">
+            <div class="modal-header">
+              <h3 id="reset-results-title">
+                <i class="fas fa-exclamation-triangle"></i> Reset Suggestions &amp; Results
+              </h3>
+              <button type="button" class="modal-close" aria-label="Close reset suggestions dialog" @click="closeResetResultsModal">
+                <i class="fas fa-times"></i>
+              </button>
+            </div>
+            <div class="modal-body">
+              <p class="modal-intro">
+                This clears generated data only. The SuggestArr configuration is not touched.
+              </p>
+              <ul class="reset-results-list">
+                <li><i class="fas fa-times-circle"></i> Pending suggestions awaiting approval</li>
+                <li><i class="fas fa-times-circle"></i> Request history sent to Seer</li>
+                <li><i class="fas fa-times-circle"></i> Job run history</li>
+                <li><i class="fas fa-times-circle"></i> AI Search memory and feedback</li>
+              </ul>
+              <p class="reset-results-kept">
+                <i class="fas fa-lock"></i>
+                Kept: services and API keys, jobs and schedules, users, integrations,
+                the suggestion blacklist and the cleanup audit log.
+              </p>
+              <p class="reset-results-note">
+                After a reset, jobs can suggest titles again that were already requested.
+                Review your filters before the next run.
+              </p>
+              <div class="reset-results-actions">
+                <button type="button" class="btn btn-outline" :disabled="isResettingResults" @click="closeResetResultsModal">
+                  Cancel
+                </button>
+                <button type="button" class="btn btn-danger" :disabled="isResettingResults" @click="resetResults">
+                  <i :class="isResettingResults ? 'fas fa-spinner fa-spin' : 'fas fa-eraser'"></i>
+                  {{ isResettingResults ? 'Resetting...' : 'Yes, Reset Suggestions & Results' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </transition>
+    </teleport>
   </div>
 </template>
 
@@ -690,6 +759,7 @@ import axios from 'axios';
 import BaseDropdown from '@/components/common/BaseDropdown.vue';
 import BaseCheckbox from '@/components/common/BaseCheckbox.vue';
 import SettingsCleanup from './SettingsCleanup.vue';
+import { resetSuggestionsAndResults } from '@/api/api';
 
 export default {
   name: 'SettingsAdvanced',
@@ -708,7 +778,7 @@ export default {
       default: false,
     },
   },
-  emits: ['save-section', 'export-config', 'import-config', 'reset-config'],
+  emits: ['save-section', 'export-config', 'import-config', 'reset-config', 'results-reset'],
   data() {
     return {
       localConfig: {},
@@ -716,6 +786,8 @@ export default {
       availableUsers: [],
       isLoadingUsers: false,
       showAiInfoModal: false,
+      showResetResultsModal: false,
+      isResettingResults: false,
       aiAdvancedExpanded: false,
       activeAiGuideTab: 'openai',
       isTestingLlm: false,
@@ -919,6 +991,35 @@ export default {
           this.$toast.error('Failed to clear cache');
           console.error('Error clearing cache:', error);
         }
+      }
+    },
+
+    closeResetResultsModal() {
+      if (this.isResettingResults) {
+        return;
+      }
+      this.showResetResultsModal = false;
+    },
+
+    async resetResults() {
+      this.isResettingResults = true;
+      try {
+        const response = await resetSuggestionsAndResults();
+        const deleted = response.data?.deleted || {};
+        const total = Object.values(deleted).reduce((sum, count) => sum + Number(count || 0), 0);
+        this.$toast.success(
+          total
+            ? `Cleared ${total} suggestion and result row${total === 1 ? '' : 's'}.`
+            : 'Nothing to clear: suggestions and results were already empty.'
+        );
+        this.showResetResultsModal = false;
+        this.$emit('results-reset');
+      } catch (error) {
+        const message = error.response?.data?.message || 'Failed to reset suggestions and results';
+        this.$toast.error(message);
+        console.error('Error resetting suggestions and results:', error);
+      } finally {
+        this.isResettingResults = false;
       }
     },
 
@@ -1197,6 +1298,65 @@ export default {
 .configuration-actions {
   display: flex;
   flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+.modal-box--compact {
+  max-width: 520px;
+}
+
+.reset-results-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.reset-results-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.reset-results-list i {
+  color: var(--color-error);
+  margin-top: var(--spacing-2xs);
+}
+
+.reset-results-kept,
+.reset-results-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-relaxed);
+}
+
+.reset-results-kept {
+  color: var(--color-text-muted);
+}
+
+.reset-results-kept i {
+  color: var(--color-text-tertiary);
+  margin-top: var(--spacing-2xs);
+}
+
+.reset-results-note {
+  color: var(--color-warning);
+  background: var(--color-warning-alpha-10);
+  border: 1px solid var(--color-warning-alpha-20);
+  border-radius: var(--radius-sm);
+  padding: var(--spacing-md);
+}
+
+.reset-results-actions {
+  display: flex;
+  justify-content: flex-end;
   gap: var(--spacing-sm);
 }
 
@@ -1930,6 +2090,11 @@ export default {
 
   .modal-body {
     padding: 1rem;
+  }
+
+  .reset-results-actions {
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .modal-header,

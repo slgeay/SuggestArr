@@ -176,6 +176,24 @@ def run_now():
     thread.start()
     return jsonify({'status': 'success', 'message': 'Task started in the background!'}), 202
 
+@automation_bp.route('/results/reset', methods=['POST'])
+@require_role('admin')
+@limiter.limit("5 per minute")
+def reset_results():
+    """Clear generated suggestions and results while keeping the configuration.
+
+    Removes held suggestions, request history, job run history, AI Search
+    memory and stale submission locks. Jobs, services, users and API keys are
+    untouched.
+    """
+    try:
+        deleted = DatabaseManager().reset_suggestions_and_results()
+        return jsonify({'status': 'success', 'deleted': deleted}), 200
+    except Exception as e:
+        logger.error(f"Error resetting suggestions and results: {e}", exc_info=True)
+        return jsonify({"status": "error", "message": "An internal error occurred"}), 500
+
+
 @automation_bp.route('/requests', methods=['GET'])
 def get_requests():
     """Get all automation requests grouped by source with pagination and sorting."""

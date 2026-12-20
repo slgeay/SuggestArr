@@ -115,6 +115,7 @@
             @export-config="showExportModal = true"
             @import-config="importConfig"
             @reset-config="showResetModal = true"
+            @results-reset="loadRequestCount"
           />
         </transition>
       </div>

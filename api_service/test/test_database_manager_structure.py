@@ -15,6 +15,7 @@ MIXINS = (
     "request_queue_mixin.py",
     "ai_search_mixin.py",
     "cleanup_mixin.py",
+    "reset_mixin.py",
     "auth_mixin.py",
     "media_user_mixin.py",
 )
