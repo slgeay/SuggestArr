@@ -178,6 +178,10 @@
             </span>
           </dd>
         </template>
+        <template v-if="details.directors.length">
+          <dt class="text-ink-4">Director<template v-if="details.directors.length > 1">s</template></dt>
+          <dd class="m-0 text-ink-2">{{ directorNames }}</dd>
+        </template>
         <template v-if="streamLogos.length">
           <dt class="text-ink-4">Stream on<template v-if="details.region"> ({{ details.region }})</template></dt>
           <dd class="m-0 flex flex-wrap items-center gap-1.5">
@@ -260,13 +264,16 @@ export default {
       return ['available', 'partial'].includes(this.item.availability) ? this.item.media_url || '' : '';
     },
     hasExtraDetails() {
-      return Boolean(this.details && (this.details.cast.length || this.streamLogos.length));
+      return Boolean(this.details && (this.details.cast.length || this.details.directors.length || this.streamLogos.length));
     },
     streamLogos() {
       return (this.details?.providers || []).filter(provider => provider.logo_path);
     },
     castPreview() {
       return this.details.cast.slice(0, 2).map(person => person.name).join(', ');
+    },
+    directorNames() {
+      return this.details.directors.map(person => person.name).join(', ');
     },
     genreLabel() {
       return this.details?.genres.join(', ') || '';
@@ -327,6 +334,7 @@ export default {
         ...details,
         genres: details.genres || [],
         cast: details.cast || [],
+        directors: details.directors || [],
         providers: details.providers || [],
       };
       this.trailerUrl = details?.trailer_url || null;

@@ -107,7 +107,11 @@ class TestTitleDetailsRoute(TestTrailerRoute):
         'genres': [{'id': 18, 'name': 'Drama'}, {'id': 9648}],
         'episode_run_time': [52],
         'videos': {'results': [_video('german12345', language='de')]},
-        'credits': {'cast': [{'name': f'Actor {n}', 'character': 'Role'} for n in range(8)] + [{'name': None}]},
+        'credits': {'cast': [{'name': f'Actor {n}', 'character': 'Role'} for n in range(8)] + [{'name': None}],
+                    'crew': [{'name': 'Director One', 'job': 'Director', 'profile_path': '/d.png'},
+                             {'name': 'Creator One', 'job': 'Creator'},
+                             {'name': 'Producer One', 'job': 'Producer'},
+                             {'name': None, 'job': 'Director'}]},
         'watch/providers': {'results': {
             'DE': {'flatrate': [{'provider_name': 'Netflix', 'logo_path': '/n.png'}], 'rent': [{'provider_name': 'Apple'}]},
             'US': {'flatrate': [{'provider_name': 'Hulu', 'logo_path': '/h.png'}]},
@@ -128,6 +132,8 @@ class TestTitleDetailsRoute(TestTrailerRoute):
         self.assertEqual(body['runtime'], 52)
         self.assertEqual([person['name'] for person in body['cast']], [f'Actor {n}' for n in range(6)])
         self.assertEqual(body['cast'][0], {'name': 'Actor 0', 'character': 'Role', 'profile_path': None})
+        self.assertEqual([person['name'] for person in body['directors']], ['Director One', 'Creator One'])
+        self.assertEqual(body['directors'][0], {'name': 'Director One', 'profile_path': '/d.png'})
         self.assertEqual(body['providers'], [{'name': 'Netflix', 'logo_path': '/n.png'}])
         self.assertEqual(body['region'], 'DE')
         self.assertEqual(second.get_json(), body)
@@ -140,8 +146,8 @@ class TestTitleDetailsRoute(TestTrailerRoute):
         with patch.object(routes, '_run', return_value=({'runtime': 0}, 200)), \
                 patch.object(routes, '_fetch_tmdb', new=MagicMock()):
             body = self.client.get('/api/tmdb/details/movie/1').get_json()
-        self.assertEqual((body['trailer_url'], body['genres'], body['runtime'], body['cast'], body['providers']),
-                         (None, [], None, [], []))
+        self.assertEqual((body['trailer_url'], body['genres'], body['runtime'], body['cast'], body['directors'], body['providers']),
+                         (None, [], None, [], [], []))
 
     def test_details_reject_unknown_media_type_and_report_tmdb_failure(self):
         self.assertEqual(self.client.get('/api/tmdb/details/person/1').status_code, 400)
