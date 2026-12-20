@@ -1,0 +1,93 @@
+name: CI (fork branches)
+
+# Fork-only gate: upstream ci.yml only runs on pull_request, and nobody opens
+# PRs against feat/** or fix/** on this fork. This workflow tests every topic
+# branch push so a broken branch never reaches the deploy rebuild unnoticed.
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - 'feat/**'
+      - 'fix/**'
+      - 'ci/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-branch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-backend:
+    name: Backend tests (pytest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ hashFiles('api_service/requirements.txt') }}
+          restore-keys: pip-
+
+      - name: Install dependencies
+        run: |
+          pip install -r api_service/requirements.txt
+          pip install -r api_service/requirements.dev.txt
+
+      - name: Run tests
+        run: cd api_service && python -m pytest --tb=short -q
+
+  test-frontend:
+    name: Frontend quality checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '20'
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ hashFiles('client/package-lock.json') }}
+          restore-keys: npm-
+
+      # Branches not yet rebased on upstream v3 carry no lockfile, so fall back
+      # to npm install until they do.
+      - name: Install dependencies
+        run: |
+          cd client
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Run frontend tests
+        run: cd client && npm test
+
+      # Deliberately not `npm run lint`: on older branches that script is
+      # `vue-cli-service lint`, which auto-fixes files and reports success.
+      - name: Run ESLint
+        run: cd client && npx eslint --ext .js,.vue src/
+
+      - name: Run stylelint
+        run: cd client && npm run lint:styles
+
+      - name: Build frontend
+        run: cd client && npm run build
