@@ -78,3 +78,24 @@ test('watching-elsewhere in both menu modes saves feedback before clearing the c
   assert.match(method, /this\.seenMenuId = null;/);
   assert.match(method, /catch \(error\)[\s\S]*?return false;/);
 });
+
+test('the approve dialog offers the Seer target only when a secondary is configured', () => {
+  assert.match(source, /<SeerTargetChoice v-if="hasSecondaryTarget" v-model="seerTarget" :targets="seerTargets" \/>/);
+  assert.match(source, /hasSecondaryTarget\(\) \{\s*return hasSecondaryTarget\(this\.seerTargets\);\s*\}/);
+});
+
+test('approving asks for a target when a second Seer exists', () => {
+  const method = source.slice(source.indexOf('requestApprove(request)'), source.indexOf('async confirmApprove('));
+  assert.match(method, /\|\| this\.hasSecondaryTarget\) \{ this\.seerTarget = 'primary'; this\.approveItem = request; return; \}/);
+});
+
+test('the chosen target travels with the approval', () => {
+  const confirm = source.slice(source.indexOf('async confirmApprove('), source.indexOf('async markSeen('));
+  assert.match(confirm, /this\.decidePending\('approve', this\.approveItem\.id, profile, this\.hasSecondaryTarget \? this\.seerTarget : null\)/);
+  const decide = source.slice(source.indexOf('async decidePending('), source.indexOf('openDetails(request) {'));
+  assert.ok(decide.includes('await workflowRequestAction(action, { ids: [id], ...(profile ? { profile } : {}) }, seerTarget)'));
+});
+
+test('rows routed to the secondary Seer carry a badge with its label', () => {
+  assert.match(source, /v-if="request\.seer_target === 'secondary'"[\s\S]*?\{\{ secondaryTargetLabel \}\}/);
+});

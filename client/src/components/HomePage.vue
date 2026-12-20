@@ -75,6 +75,7 @@
           <span v-if="request.rationale" class="line-clamp-2 text-xs italic leading-snug text-ink-3" :title="request.rationale">“{{ request.rationale }}”</span>
           <span v-else-if="request.source_title" class="line-clamp-2 text-xs leading-snug text-ink-3">From {{ request.source_title }}</span>
           <span v-if="request.user_name || request.user_id" class="truncate text-xs text-ink-4" :title="`For ${request.user_name || request.user_id}`">For {{ request.user_name || request.user_id }}</span>
+          <span v-if="request.seer_target === 'secondary'" class="inline-flex w-fit items-center gap-1 rounded-full bg-raised px-2 py-0.5 text-[0.6875rem] font-semibold text-ink-3"><i aria-hidden="true" class="fas fa-paper-plane"></i>{{ secondaryTargetLabel }}</span>
         </MediaCard>
       </div>
     </section>
@@ -165,6 +166,7 @@
           <p class="m-0 mt-1 text-sm text-ink-3">Send {{ approveItem.title || 'this item' }} to Seer?</p>
         </div>
         <ApprovalProfileChoice ref="profileChoice" :servers="servers" :media-types="[approveItem.media_type]" />
+        <SeerTargetChoice v-if="hasSecondaryTarget" v-model="seerTarget" :targets="seerTargets" />
         <div class="mt-2 flex justify-end gap-2">
           <button type="button" class="h-10 cursor-pointer rounded-ctl border border-edge-strong bg-panel-2 px-4 text-sm font-semibold text-ink" @click="approveItem = null">Cancel</button>
           <button type="button" class="h-10 cursor-pointer rounded-ctl border-0 bg-brand px-4 text-sm font-bold text-white disabled:opacity-50" :disabled="actionLoadingId === approveItem.id" @click="confirmApprove">Send</button>
@@ -187,7 +189,10 @@ import MediaCard from '@/components/ui/MediaCard.vue';
 import MediaGridSkeleton from '@/components/ui/MediaGridSkeleton.vue';
 import MediaDetailsModal from '@/components/MediaDetailsModal.vue';
 import ApprovalProfileChoice from '@/components/ApprovalProfileChoice.vue';
+import SeerTargetChoice from '@/components/SeerTargetChoice.vue';
+import { workflowRequestAction } from '@/api/api.js';
 import { approvalNeedsDialog, loadSeerServers, serversForItems } from '@/utils/requestProfiles.js';
+import { hasSecondaryTarget, loadSeerTargets, seerTargetLabel } from '@/utils/seerTargets.js';
 import { SEEN_OPTIONS, WATCHING_ELSEWHERE_OPTION, loadSeenRatingMode, ratedSeenOption, saveSeenFeedback, saveWatchingElsewhereFeedback } from '@/utils/suggestionFeedback.js';
 import SeenRatingDialog from '@/components/SeenRatingDialog.vue';
 import { approvalEnabled, confirmsReject } from '@/utils/requestApproval.js';
@@ -204,7 +209,7 @@ import { keyDecision, swipeDecision, touchPoint } from '@/utils/quickDecision.js
  */
 export default {
   name: 'HomePage',
-  components: { AppDialog, MediaCard, MediaGridSkeleton, MediaDetailsModal, ApprovalProfileChoice, JourneyPanel, SeenRatingDialog, MediaStatusBadge, BackdropCard, CardRow },
+  components: { AppDialog, MediaCard, MediaGridSkeleton, MediaDetailsModal, ApprovalProfileChoice, SeerTargetChoice, JourneyPanel, SeenRatingDialog, MediaStatusBadge, BackdropCard, CardRow },
   // The dashboard shell passes settings props to every tab; only currentUser is used here.
   inheritAttrs: false,
   props: {
@@ -227,6 +232,8 @@ export default {
       seenRatingMode: false,
       seenRatingItem: null,
       approveItem: null,
+      seerTarget: 'primary',
+      seerTargets: [],
       swipeStart: null,
       servers: null,
       actionLoadingId: null,
@@ -237,6 +244,14 @@ export default {
     };
   },
   computed: {
+    // The target choice exists only when a second Seer is configured; with one
+    // target the dialog renders and behaves exactly as before.
+    hasSecondaryTarget() {
+      return hasSecondaryTarget(this.seerTargets);
+    },
+    secondaryTargetLabel() {
+      return seerTargetLabel(this.seerTargets, 'secondary');
+    },
     // The newest requests always show as they are; "Ready to watch" skips any of them
     // (their card already carries the play badge) rather than the other way round.
     recentShown() {
@@ -319,6 +334,7 @@ export default {
     this.loadHistory();
     loadSeenRatingMode(axios).then(enabled => { this.seenRatingMode = enabled; });
     this.servers = await loadSeerServers(axios);
+    this.seerTargets = await loadSeerTargets();
   },
   methods: {
     formatDate,
@@ -434,13 +450,15 @@ export default {
     },
 
     requestApprove(request) {
-      if (approvalNeedsDialog(serversForItems(this.servers, [request]))) { this.approveItem = request; return; }
+      // With a second Seer configured, approving always asks first so the
+      // target can be chosen; a single-Seer install keeps the old flow.
+      if (approvalNeedsDialog(serversForItems(this.servers, [request])) || this.hasSecondaryTarget) { this.seerTarget = 'primary'; this.approveItem = request; return; }
       this.decidePending('approve', request.id);
     },
 
     async confirmApprove() {
       const profile = this.$refs.profileChoice?.payload() || null;
-      const ok = await this.decidePending('approve', this.approveItem.id, profile);
+      const ok = await this.decidePending('approve', this.approveItem.id, profile, this.hasSecondaryTarget ? this.seerTarget : null);
       if (ok) this.approveItem = null;
     },
 
@@ -499,10 +517,10 @@ export default {
       }
     },
 
-    async decidePending(action, id, profile = null) {
+    async decidePending(action, id, profile = null, seerTarget = null) {
       this.actionLoadingId = id;
       try {
-        await axios.post(`/api/automation/requests/workflow/${action}`, { ids: [id], ...(profile ? { profile } : {}) });
+        await workflowRequestAction(action, { ids: [id], ...(profile ? { profile } : {}) }, seerTarget);
         notifyRequestsChanged();
         this.confirmRejectId = null;
         await this.loadPendingRequests();

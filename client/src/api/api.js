@@ -44,6 +44,28 @@ export const testSeerApi = (payload = null) => {
     return axios.get('/api/seer/get_users');
 };
 
+// The Seer targets manual requests can be routed to: primary first, then the
+// optional secondary. Any authenticated user may read this; no credentials.
+export const getSeerTargets = () => {
+    return axios.get('/api/seer/targets');
+};
+
+// Test the optional secondary Seer connection (admin). `payload` carries explicit
+// SECONDARY_SEER_* credentials to test unsaved edits; omit it to test the saved config.
+export const testSecondarySeerApi = (payload = null) => {
+    return axios.post('/api/seer/test-secondary', payload || {});
+};
+
+// Approval-workflow actions (approve, reject, blacklist, retry, request-again).
+// `seerTarget` ('primary' | 'secondary') is optional: absent means primary and the
+// body is sent untouched, exactly as before dual-Seer routing existed.
+export const workflowRequestAction = (action, body = {}, seerTarget = null) => {
+    return axios.post(`/api/automation/requests/workflow/${action}`, {
+        ...body,
+        ...(seerTarget ? { seer_target: seerTarget } : {}),
+    });
+};
+
 // Function to authenticate a user in Seer
 export const authenticateUser = (url, token, userName, password) => {
     return axios.post('/api/seer/login', {
@@ -128,13 +150,14 @@ export const getAiSearchRequests = (page = 1, perPage = 12, sortBy = 'date-desc'
 };
 
 // AI Search: request a specific TMDB item via Seer
-export const aiSearchRequest = (tmdbId, mediaType, rationale = '', metadata = {}, searchQuery = '') => {
+export const aiSearchRequest = (tmdbId, mediaType, rationale = '', metadata = {}, searchQuery = '', seerTarget = null) => {
     return axios.post('/api/ai-search/request', {
         tmdb_id: tmdbId,
         media_type: mediaType,
         rationale,
         metadata,
         search_query: searchQuery,
+        ...(seerTarget ? { seer_target: seerTarget } : {}),
     });
 };
 

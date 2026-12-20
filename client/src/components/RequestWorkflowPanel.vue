@@ -77,6 +77,7 @@
           <span v-if="item.name" class="line-clamp-2 leading-snug text-ink-3">From {{ item.name }}</span>
           <span v-if="item.user_name" class="truncate text-ink-4" :title="`For ${item.user_name}`">For {{ item.user_name }}</span>
           <StreamingProviderBadges :providers="providersFor(item)" :configured-ids="configuredProviderIds" :region="watchProviderRegion" />
+          <span v-if="item.seer_target === 'secondary'" class="inline-flex w-fit items-center gap-1 rounded-full bg-raised px-2 py-0.5 text-[0.6875rem] font-semibold text-ink-3"><i aria-hidden="true" class="fas fa-paper-plane"></i>{{ secondaryTargetLabel }}</span>
           <small v-if="item.status === 'failed'" class="text-bad">{{ item.last_error || `Failed after ${item.retry_count} attempts` }}</small>
         </div>
       </MediaCard>
@@ -103,6 +104,7 @@
           <BaseCheckbox v-if="confirmation.single" v-model="confirmation.dontAsk" :disabled="actionLoading" label="Don't ask again" description="Rejecting a single request will happen right away. You can turn this confirmation back on in My profile." />
         </template>
         <ApprovalProfileChoice v-if="confirmation.action === 'approve'" ref="profileChoice" :servers="serversForItems(servers, confirmation.items)" :media-types="confirmationMediaTypes" />
+        <SeerTargetChoice v-if="confirmationOffersTarget" v-model="confirmTarget" :targets="seerTargets" />
         <div class="mt-2 flex justify-end gap-2">
           <button type="button" class="h-10 cursor-pointer rounded-ctl border border-edge-strong bg-panel-2 px-4 text-sm font-semibold text-ink disabled:opacity-50" :disabled="actionLoading" @click="confirmation = null">Cancel</button>
           <button type="button" class="h-10 cursor-pointer rounded-ctl border-0 px-4 text-sm font-bold disabled:opacity-50" :class="confirmation.action === 'reject' || confirmation.action === 'blacklist' ? 'bg-bad text-on-bad' : 'bg-brand text-white'" :disabled="actionLoading" @click="decide">{{ confirmation.confirmLabel }}</button>
@@ -120,7 +122,10 @@ import MediaGridSkeleton from '@/components/ui/MediaGridSkeleton.vue';
 import StreamingProviderBadges from '@/components/ui/StreamingProviderBadges.vue';
 import ApprovalProfileChoice from '@/components/ApprovalProfileChoice.vue';
 import { loadWatchProvidersBatch } from '@/api/tmdbApi.js';
+import SeerTargetChoice from '@/components/SeerTargetChoice.vue';
+import { workflowRequestAction } from '@/api/api.js';
 import { approvalNeedsDialog, loadSeerServers, mediaTypesOf, serversForItems } from '@/utils/requestProfiles.js';
+import { hasSecondaryTarget, loadSeerTargets, seerTargetLabel } from '@/utils/seerTargets.js';
 import { approvalNotice, deliveryLabel } from '@/utils/deliveryTarget.js';
 import { SEEN_OPTIONS, WATCHING_ELSEWHERE_OPTION, loadSeenRatingMode, ratedSeenOption, saveSeenFeedback, saveWatchingElsewhereFeedback } from '@/utils/suggestionFeedback.js';
 import SeenRatingDialog from '@/components/SeenRatingDialog.vue';
@@ -129,17 +134,23 @@ import { notifyRequestsChanged } from '@/utils/requestEvents.js';
 import { chunkIds, confirmsReject, setConfirmsReject } from '@/utils/requestApproval.js';
 import { keyDecision, swipeDecision, touchPoint } from '@/utils/quickDecision.js';
 export default {
-  name: 'RequestWorkflowPanel', components: { AppDialog, MediaCard, MediaGridSkeleton, StreamingProviderBadges, ApprovalProfileChoice, SeenRatingDialog, BaseCheckbox },
+  name: 'RequestWorkflowPanel', components: { AppDialog, MediaCard, MediaGridSkeleton, StreamingProviderBadges, ApprovalProfileChoice, SeerTargetChoice, SeenRatingDialog, BaseCheckbox },
   emits: ['open', 'update:total'],
   props: { statusFilter: { type: String, default: 'all' }, searchQuery: { type: String, default: '' }, mediaType: { type: String, default: 'all' }, requestedFor: { type: String, default: 'all' }, sortBy: { type: String, default: 'date-desc' }, showHeader: { type: Boolean, default: true }, showEmpty: { type: Boolean, default: true }, bulkMode: { type: Boolean, default: false } },
-  data() { return { items: [], selected: [], actionLoading: false, loadingAll: false, loadSeq: 0, swipeStart: null, seenMenuId: null, seenOptions: SEEN_OPTIONS, watchingElsewhereOption: WATCHING_ELSEWHERE_OPTION, seenRatingMode: false, seenRatingItem: null, jobs: [], jobId: null, loading: false, running: false, pausedMessage: '', pausedJobId: null, search: '', status: this.statusFilter, page: 1, pages: 1, total: 0, confirmation: null, searchTimer: null, observer: null, servers: null, watchProvidersByKey: {}, watchProviderRegion: '', configuredProviderIds: [],
+  data() { return { items: [], selected: [], actionLoading: false, loadingAll: false, loadSeq: 0, swipeStart: null, seenMenuId: null, seenOptions: SEEN_OPTIONS, watchingElsewhereOption: WATCHING_ELSEWHERE_OPTION, seenRatingMode: false, seenRatingItem: null, jobs: [], jobId: null, loading: false, running: false, pausedMessage: '', pausedJobId: null, search: '', status: this.statusFilter, page: 1, pages: 1, total: 0, confirmation: null, confirmTarget: 'primary', seerTargets: [], searchTimer: null, observer: null, servers: null, watchProvidersByKey: {}, watchProviderRegion: '', configuredProviderIds: [],
     statuses: [{ value: 'awaiting_approval', label: 'Awaiting approval' }, { value: 'queued', label: 'Queued' }, { value: 'submitted', label: 'Submitted' }, { value: 'rejected', label: 'Rejected' }, { value: 'failed', label: 'Failed' }, { value: 'already_requested', label: 'Already requested' }, { value: 'blacklisted', label: 'Blacklisted' }] }; },
   computed: {
     selectedItems() { return this.items.filter(item => this.selected.includes(item.id)); },
     canApprove() { return this.selectedItems.length > 0 && this.selectedItems.every(item => item.status === 'awaiting_approval'); },
     canRetry() { return this.selectedItems.length > 0 && this.selectedItems.every(item => item.status === 'failed'); },
     canRequestAgain() { return this.selectedItems.length > 0 && this.selectedItems.every(item => ['rejected', 'blacklisted'].includes(item.status)); },
-    confirmationMediaTypes() { return mediaTypesOf(this.confirmation?.items); }
+    confirmationMediaTypes() { return mediaTypesOf(this.confirmation?.items); },
+    // The target choice exists only when a second Seer is configured; with one
+    // target the dialog renders and behaves exactly as before.
+    hasSecondaryTarget() { return hasSecondaryTarget(this.seerTargets); },
+    secondaryTargetLabel() { return seerTargetLabel(this.seerTargets, 'secondary'); },
+    // Actions that deliver to Seer offer the target choice in the dialog.
+    confirmationOffersTarget() { return this.hasSecondaryTarget && ['approve', 'retry', 'request-again'].includes(this.confirmation?.action); }
   },
   watch: {
     statusFilter(value) { this.status = value; this.load(1); },
@@ -149,7 +160,7 @@ export default {
     sortBy() { this.load(1); },
     bulkMode(value) { if (!value) this.selected = []; this.seenMenuId = null; this.seenRatingItem = null; }
   },
-  async mounted() { const requested = this.$route.query.status; if (this.statuses.some(option => option.value === requested)) this.status = requested; const response = await axios.get('/api/jobs'); this.jobs = (response.data.jobs || []).filter(job => job.delivery_mode === 'manual'); this.load(); loadSeenRatingMode(axios).then(enabled => { this.seenRatingMode = enabled; }); this.servers = await loadSeerServers(axios); },
+  async mounted() { const requested = this.$route.query.status; if (this.statuses.some(option => option.value === requested)) this.status = requested; const response = await axios.get('/api/jobs'); this.jobs = (response.data.jobs || []).filter(job => job.delivery_mode === 'manual'); this.load(); loadSeenRatingMode(axios).then(enabled => { this.seenRatingMode = enabled; }); this.servers = await loadSeerServers(axios); this.seerTargets = await loadSeerTargets(); },
   beforeUnmount() { clearTimeout(this.searchTimer); this.observer?.disconnect(); },
   methods: {
     // A page-one load always runs and supersedes one in flight, so filter changes and
@@ -274,12 +285,15 @@ export default {
       // Approving is the one action that spends bandwidth and disk and cannot
       // be taken back, so when there is a profile to pick it asks first —
       // rejecting already does. Only a loaded, empty server list skips it.
+      // With a second Seer configured, approving and retrying always ask first
+      // so the target can be chosen; a single-Seer install keeps the old flow.
       const item = this.items.find(request => request.id === id);
-      if (action === 'approve' && approvalNeedsDialog(serversForItems(this.servers, [item]))) { this.confirmSingle('approve', id); return; }
+      const needsTarget = this.hasSecondaryTarget && (action === 'approve' || action === 'retry');
+      if ((action === 'approve' && approvalNeedsDialog(serversForItems(this.servers, [item]))) || needsTarget) { this.confirmSingle(action, id); return; }
       this.actionLoading = true;
       try {
         try {
-          await axios.post(`/api/automation/requests/workflow/${action}`, { ids: [id] });
+          await workflowRequestAction(action, { ids: [id] });
           notifyRequestsChanged();
         } catch (error) {
           if (!error.response) this.refreshAfterLostResponse();
@@ -297,7 +311,7 @@ export default {
       // Skipped while the user is selecting or deciding: that reload would wipe their work, and their next action reloads anyway.
       setTimeout(() => { if (!this.bulkMode && !this.confirmation && !this.seenRatingItem) refresh(); }, 3000);
     },
-    confirmAction(action, items = this.selectedItems, note = '') { const labels = { approve: [`Send to ${deliveryLabel(items)}`, `Send ${items.length} selected items using the identity and profiles shown on each card?`, 'fas fa-paper-plane', 'Send'], reject: ['Reject requests', `${items.length} selected items will be removed from the approval queue.`, 'fas fa-archive', 'Reject requests'], blacklist: ['Blacklist requests', `Permanently prevent ${items.length} items from being suggested again?`, 'fas fa-ban', 'Blacklist'], retry: ['Retry failed requests', `Queue ${items.length} failed items for another delivery attempt?`, 'fas fa-redo', 'Retry'], 'request-again': ['Request again', `Remove any blacklist and send ${items.length} selected items to ${deliveryLabel(items)}?`, 'fas fa-paper-plane', 'Request again'] }; this.confirmation = { action, ids: items.map(item => item.id), items: [...items], removeBlacklist: action === 'request-again' && items.some(item => item.status === 'blacklisted'), title: labels[action][0], message: labels[action][1] + note, icon: labels[action][2], confirmLabel: labels[action][3] }; },
+    confirmAction(action, items = this.selectedItems, note = '') { const labels = { approve: [`Send to ${deliveryLabel(items)}`, `Send ${items.length} selected items using the identity and profiles shown on each card?`, 'fas fa-paper-plane', 'Send'], reject: ['Reject requests', `${items.length} selected items will be removed from the approval queue.`, 'fas fa-archive', 'Reject requests'], blacklist: ['Blacklist requests', `Permanently prevent ${items.length} items from being suggested again?`, 'fas fa-ban', 'Blacklist'], retry: ['Retry failed requests', `Queue ${items.length} failed items for another delivery attempt?`, 'fas fa-redo', 'Retry'], 'request-again': ['Request again', `Remove any blacklist and send ${items.length} selected items to ${deliveryLabel(items)}?`, 'fas fa-paper-plane', 'Request again'] }; this.confirmation = { action, ids: items.map(item => item.id), items: [...items], removeBlacklist: action === 'request-again' && items.some(item => item.status === 'blacklisted'), title: labels[action][0], message: labels[action][1] + note, icon: labels[action][2], confirmLabel: labels[action][3] }; this.confirmTarget = 'primary'; },
     serversForItems,
     keyDecision,
     swipeDecision,
@@ -313,17 +327,25 @@ export default {
     confirmSingle(action, id) {
       if (action === 'reject' && !confirmsReject()) { this.decideOne('reject', id); return; }
       const item = this.items.find(request => request.id === id);
-      this.confirmation = action === 'approve'
-        ? { action, ids: [id], items: [item], title: `Send to ${deliveryLabel([item])}`, message: `Send ${item?.title || 'this item'} to ${deliveryLabel([item])}?`, icon: 'fas fa-paper-plane', confirmLabel: 'Send' }
-        : { action, ids: [id], items: [item], title: 'Reject request', message: 'This item will be removed from the approval queue.', icon: 'fas fa-archive', confirmLabel: 'Reject request', single: true, dontAsk: false };
+      const labels = {
+        approve: { title: `Send to ${deliveryLabel([item])}`, message: `Send ${item?.title || 'this item'} to ${deliveryLabel([item])}?`, icon: 'fas fa-paper-plane', confirmLabel: 'Send' },
+        reject: { title: 'Reject request', message: 'This item will be removed from the approval queue.', icon: 'fas fa-archive', confirmLabel: 'Reject request', single: true, dontAsk: false },
+        retry: { title: 'Retry request', message: `Queue ${item?.title || 'this item'} for another delivery attempt?`, icon: 'fas fa-redo', confirmLabel: 'Retry' },
+      };
+      this.confirmTarget = 'primary';
+      this.confirmation = { action, ids: [id], items: [item], ...labels[action] };
     },
-    confirmRequestAgain(item) { this.confirmation = { action: 'request-again', ids: [item.id], items: [item], removeBlacklist: item.status === 'blacklisted', title: 'Request again', message: item.status === 'blacklisted' ? `Remove this item from the blacklist and send it to ${deliveryLabel([item])}?` : `Send this rejected item to ${deliveryLabel([item])}?`, icon: 'fas fa-paper-plane', confirmLabel: 'Request again' }; },
+    confirmRequestAgain(item) { this.confirmTarget = 'primary'; this.confirmation = { action: 'request-again', ids: [item.id], items: [item], removeBlacklist: item.status === 'blacklisted', title: 'Request again', message: item.status === 'blacklisted' ? `Remove this item from the blacklist and send it to ${deliveryLabel([item])}?` : `Send this rejected item to ${deliveryLabel([item])}?`, icon: 'fas fa-paper-plane', confirmLabel: 'Request again' }; },
     async decide() {
       // Read once: the dialog may be gone by the time the last chunk returns.
       const { action, ids, removeBlacklist, dontAsk } = this.confirmation;
       if (dontAsk) setConfirmsReject(false);
       const decided = [...(this.confirmation.items || [])];
       const profile = action === 'approve' ? this.$refs.profileChoice?.payload() : null;
+      // Every action that accepts a target sends the chosen one; blacklisting
+      // bans a title, not a delivery, so it never carries one. With a single
+      // Seer the body stays untouched, exactly as before.
+      const seerTarget = this.hasSecondaryTarget && action !== 'blacklist' ? this.confirmTarget : null;
       this.actionLoading = true;
       let sent = 0;
       let ignoredOverrides = 0;
@@ -331,7 +353,7 @@ export default {
       try {
         for (const chunk of chunkIds(ids)) {
           try {
-            const { data } = await axios.post(`/api/automation/requests/workflow/${action}`, { ids: chunk, remove_blacklist: removeBlacklist, ...(profile ? { profile } : {}) });
+            const { data } = await workflowRequestAction(action, { ids: chunk, remove_blacklist: removeBlacklist, ...(profile ? { profile } : {}) }, seerTarget);
             notifyRequestsChanged();
             sent += chunk.length;
             ignoredOverrides += data?.ignored_overrides || 0;

@@ -110,6 +110,9 @@
             <p v-if="languageError" role="alert" class="m-0 text-xs text-caution">Could not load languages. <button type="button" class="cursor-pointer border-0 bg-transparent p-0 text-inherit underline" @click="loadLanguages">Try again</button></p>
           </div>
         </div>
+        <div v-if="hasSecondaryTarget" class="mt-3 rounded-ctl border border-edge bg-panel-2 p-3.5">
+          <SeerTargetChoice v-model="seerTarget" :targets="seerTargets" label="Request target" hint="Which Seer instance receives the requests made from this page." />
+        </div>
         <div class="mt-3 grid gap-2 sm:grid-cols-2">
           <button
             v-for="toggle in toggles"
@@ -336,7 +339,9 @@ import PageHeader from '@/components/ui/PageHeader.vue';
 import MediaCard from '@/components/ui/MediaCard.vue';
 import MediaGridSkeleton from '@/components/ui/MediaGridSkeleton.vue';
 import MediaDetailsModal from '@/components/MediaDetailsModal.vue';
+import SeerTargetChoice from '@/components/SeerTargetChoice.vue';
 import { aiSearch, aiSearchPeople, aiSearchRequest, aiSearchStatus, aiSearchInspiration, aiSearchLanguages, aiSearchFeedbackList, aiSearchFeedbackSet, aiSearchFeedbackDelete, aiSearchSeenClear, aiSearchHistory, aiSearchHistoryImport, aiSearchHistoryClear } from '@/api/api.js';
+import { hasSecondaryTarget, loadSeerTargets } from '@/utils/seerTargets.js';
 import { useAuth } from '@/composables/useAuth.js';
 import { languageOptions } from '@/utils/titleLanguage.js';
 import { FEEDBACK_REASONS, visibleFeedbackOptions } from '@/utils/suggestionFeedback.js';
@@ -386,7 +391,7 @@ function readOriginalLanguage(key) {
 
 export default {
   name: 'AiSearchPage',
-  components: { ToggleTrack, PageHeader, MediaCard, MediaGridSkeleton, MediaDetailsModal },
+  components: { ToggleTrack, PageHeader, MediaCard, MediaGridSkeleton, MediaDetailsModal, SeerTargetChoice },
   // The dashboard shell passes settings props to every tab; this page does not use them.
   inheritAttrs: false,
 
@@ -424,6 +429,9 @@ export default {
       llmAvailable: true,
       requestedIds: new Set(),
       requestingIds: new Set(),
+      // Where requests go when a second Seer is configured (hidden otherwise).
+      seerTarget: 'primary',
+      seerTargets: [],
       // Item detail modal
       selectedItem: null,
       // Advanced options
@@ -453,6 +461,10 @@ export default {
   },
 
   computed: {
+    // The target choice exists only when a second Seer is configured.
+    hasSecondaryTarget() {
+      return hasSecondaryTarget(this.seerTargets);
+    },
     showPeoplePicker() {
       return this.people.length > 1;
     },
@@ -785,7 +797,7 @@ export default {
       this.requestingIds = new Set([...this.requestingIds, key]);
 
       try {
-        const res = await aiSearchRequest(item.id, item.media_type, item.rationale || '', item, this.query.trim());
+        const res = await aiSearchRequest(item.id, item.media_type, item.rationale || '', item, this.query.trim(), this.hasSecondaryTarget ? this.seerTarget : null);
         if (res.data.status === 'success') {
           this.requestedIds = new Set([...this.requestedIds, key]);
         } else {
@@ -898,6 +910,7 @@ export default {
     this.loadInspiration();
     this.loadHistory();
     this.loadPeople();
+    loadSeerTargets().then(targets => { this.seerTargets = targets; });
   },
 };
 </script>
